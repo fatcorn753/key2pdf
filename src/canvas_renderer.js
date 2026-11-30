@@ -1,0 +1,887 @@
+// src/canvas_renderer.js — リッチ Keynote シーン（グループ・曲線矢印・文字ラン・透過枠・表）を 2D Canvas へ高精細描画
+
+(() => {
+  const root = globalThis.Key2Pdf ?? (globalThis.Key2Pdf = {});
+
+  const DEFAULT_MAX_RENDER_WIDTH = 1920;
+  const DEFAULT_JPEG_QUALITY = 0.92;
+  const SANS_FONT_STACK =
+    '"Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", "Meiryo", "Noto Sans JP", system-ui, sans-serif';
+  const MONO_FONT_STACK =
+    '"Menlo", "Monaco", "SFMono-Regular", "Consolas", "Noto Sans Mono CJK JP", monospace';
+
+  function buildFont(run) {
+    const fontSize = Math.max(10, Number(run?.fontSize) || 22);
+    const italic = run?.italic ? "italic " : "";
+    const bold = run?.bold ? "700 " : "";
+    const family = /menlo|monaco|courier|consolas|mono/i.test(String(run?.fontName || ""))
+      ? MONO_FONT_STACK
+      : SANS_FONT_STACK;
+    return `${italic}${bold}${fontSize}px ${family}`;
+  }
+
+  function toCanvasRadians(angleDegrees) {
+    return (-(Number(angleDegrees) || 0) * Math.PI) / 180;
+  }
+
+  function resolveReadableColor(rawColor, hasBackground = false) {
+    const color = String(rawColor || "#000000");
+    if (hasBackground) return color;
+    const m = color.match(
+      /rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i,
+    );
+    if (!m) return color;
+    const r = Number(m[1]);
+    const g = Number(m[2]);
+    const b = Number(m[3]);
+    const a = m[4] !== undefined ? Number(m[4]) : 1;
+    const luminance = 0.299 * r + 0.587 * g + 0.114 * b;
+    // 白背景上で極端に淡く読みづらい文字色のみ視認可能な濃さへ補正する
+    if (luminance > 205) {
+      const scale = 0.45;
+      return `rgba(${Math.round(r * scale)}, ${Math.round(g * scale)}, ${
+        Math.round(b * scale)
+      }, ${a})`;
+    }
+    return color;
+  }
+
+  function drawArrowHead(ctx, tipX, tipY, dirAngleRad, lineEnd, strokeColor, strokeWidth) {
+    if (!lineEnd) return;
+    const size = Math.max(14, (Number(strokeWidth) || 3) * 3.2);
+    const halfWidth = size * 0.48;
+    ctx.save();
+    ctx.translate(tipX, tipY);
+    ctx.rotate(dirAngleRad);
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(-size, -halfWidth);
+    ctx.lineTo(-size, halfWidth);
+    ctx.closePath();
+    ctx.fillStyle = strokeColor || "#000000";
+    if (lineEnd.isFilled !== false) {
+      ctx.fill();
+    } else {
+      ctx.strokeStyle = strokeColor || "#000000";
+      ctx.lineWidth = Math.max(1.5, Number(strokeWidth) || 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function isPointInsideBox(px, py, box, margin = 2) {
+    if (!box) return false;
+    return (
+      px >= box.x - margin &&
+      px <= box.x + box.width + margin &&
+      py >= box.y - margin &&
+      py <= box.y + box.height + margin
+    );
+  }
+
+  function evaluatePolylineOrQuad(points, originX, originY) {
+    if (points.length === 3) {
+      const p0 = { x: originX + points[0].x, y: originY + points[0].y };
+      const p1 = { x: originX + points[1].x, y: originY + points[1].y };
+      const p2 = { x: originX + points[2].x, y: originY + points[2].y };
+      return (t) => {
+        const omt = 1 - t;
+        return {
+          x: omt * omt * p0.x + 2 * omt * t * p1.x + t * t * p2.x,
+          y: omt * omt * p0.y + 2 * omt * t * p1.y + t * t * p2.y,
+        };
+      };
+    }
+    const abs = points.map((p) => ({ x: originX + p.x, y: originY + p.y }));
+    const first = abs[0];
+    const last = abs[abs.length - 1];
+    return (t) => ({
+      x: first.x + (last.x - first.x) * t,
+      y: first.y + (last.y - first.y) * t,
+    });
+  }
+
+  function drawConnectionItem(ctx, item) {
+    const pts = item.pathInfo?.elements?.flatMap((el) => el.points || []) || [];
+    if (pts.length < 2) return;
+
+    const style = item.shapeStyle || {};
+    const strokeWidth = Math.max(1.5, Number(style.strokeWidth) || 3);
+    const strokeColor = style.strokeColor || "#000000";
+    const evalPt = evaluatePolylineOrQuad(pts, item.x, item.y);
+
+    const steps = 160;
+    let startIdx = 0;
+    if (item.fromBounds) {
+      while (startIdx < steps) {
+        const pt = evalPt(startIdx / steps);
+        if (!isPointInsideBox(pt.x, pt.y, item.fromBounds, 2)) break;
+        startIdx++;
+      }
+    }
+    let endIdx = steps;
+    if (item.toBounds) {
+      while (endIdx > startIdx) {
+        const pt = evalPt(endIdx / steps);
+        if (!isPointInsideBox(pt.x, pt.y, item.toBounds, 2)) break;
+        endIdx--;
+      }
+    }
+    if (endIdx <= startIdx) {
+      startIdx = 0;
+      endIdx = steps;
+    }
+
+    const sampled = [];
+    for (let i = startIdx; i <= endIdx; i++) {
+      sampled.push(evalPt(i / steps));
+    }
+    if (sampled.length < 2) return;
+
+    ctx.save();
+    ctx.strokeStyle = strokeColor;
+    ctx.lineWidth = strokeWidth;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    if (style.dashPattern?.length) {
+      ctx.setLineDash(style.dashPattern);
+    }
+    ctx.beginPath();
+    ctx.moveTo(sampled[0].x, sampled[0].y);
+    for (let i = 1; i < sampled.length; i++) {
+      ctx.lineTo(sampled[i].x, sampled[i].y);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    if (style.tailLineEnd) {
+      const p0 = sampled[0];
+      const pNext = sampled[Math.min(3, sampled.length - 1)];
+      const angle = Math.atan2(p0.y - pNext.y, p0.x - pNext.x);
+      drawArrowHead(ctx, p0.x, p0.y, angle, style.tailLineEnd, strokeColor, strokeWidth);
+    }
+    if (style.headLineEnd) {
+      const pEnd = sampled[sampled.length - 1];
+      const pPrev = sampled[Math.max(0, sampled.length - 4)];
+      const angle = Math.atan2(pEnd.y - pPrev.y, pEnd.x - pPrev.x);
+      drawArrowHead(ctx, pEnd.x, pEnd.y, angle, style.headLineEnd, strokeColor, strokeWidth);
+    }
+    ctx.restore();
+  }
+
+  function drawShapeItem(ctx, item) {
+    const x = Number(item.x) || 0;
+    const y = Number(item.y) || 0;
+    const w = Number(item.width) || 0;
+    const h = Number(item.height) || 0;
+    if (Math.abs(w) <= 0 && Math.abs(h) <= 0) return;
+
+    const style = item.shapeStyle || {};
+    const strokeWidth = Number(style.strokeWidth) || 0;
+    const strokeColor = style.strokeColor;
+    const fillColor = style.fillColor;
+
+    ctx.save();
+    if (Number.isFinite(style.opacity) && style.opacity < 1) {
+      ctx.globalAlpha = style.opacity;
+    }
+    if (item.angle) {
+      const cx = x + w / 2;
+      const cy = y + h / 2;
+      ctx.translate(cx, cy);
+      ctx.rotate(toCanvasRadians(item.angle));
+      ctx.translate(-cx, -cy);
+    }
+
+    if (item.isLine || w === 0 || h === 0) {
+      if (strokeWidth > 0 && strokeColor) {
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = strokeWidth;
+        ctx.lineCap = "butt";
+        if (style.dashPattern?.length) ctx.setLineDash(style.dashPattern);
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + w, y + h);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        const forwardAngle = Math.atan2(h, w);
+        if (style.tailLineEnd) {
+          drawArrowHead(
+            ctx,
+            x,
+            y,
+            forwardAngle + Math.PI,
+            style.tailLineEnd,
+            strokeColor,
+            strokeWidth,
+          );
+        }
+        if (style.headLineEnd) {
+          drawArrowHead(
+            ctx,
+            x + w,
+            y + h,
+            forwardAngle,
+            style.headLineEnd,
+            strokeColor,
+            strokeWidth,
+          );
+        }
+      }
+      ctx.restore();
+      return;
+    }
+
+    const absW = Math.abs(w);
+    const absH = Math.abs(h);
+    const rx = w >= 0 ? x : x + w;
+    const ry = h >= 0 ? y : y + h;
+
+    ctx.beginPath();
+    ctx.rect(rx, ry, absW, absH);
+    if (fillColor) {
+      ctx.fillStyle = fillColor;
+      ctx.fill();
+    }
+    if (strokeWidth > 0 && strokeColor) {
+      ctx.strokeStyle = strokeColor;
+      ctx.lineWidth = strokeWidth;
+      if (style.dashPattern?.length) ctx.setLineDash(style.dashPattern);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawTableItem(ctx, table) {
+    const rows = table.rows || [];
+    if (rows.length === 0) return;
+
+    ctx.save();
+    const colCount = Math.max(...rows.map((r) => r.length), 1);
+    const totalW = table.width || 640;
+    const colWidths = table.columnWidths?.length === colCount
+      ? table.columnWidths
+      : Array(colCount).fill(totalW / colCount);
+    const defaultRowH = table.height ? table.height / rows.length : 36;
+    const rowHeights = table.rowHeights?.length === rows.length
+      ? table.rowHeights
+      : Array(rows.length).fill(defaultRowH);
+
+    const fontSize = table.fontSize || 24;
+    ctx.textBaseline = "middle";
+
+    let curY = table.y;
+    for (let r = 0; r < rows.length; r++) {
+      const rh = rowHeights[r] || defaultRowH;
+      let curX = table.x;
+      for (let c = 0; c < colCount; c++) {
+        const cw = colWidths[c] || totalW / colCount;
+        const isHeader = r < (table.headerRows || 0) || c < (table.headerColumns || 0);
+        const isZebra = !isHeader && r % 2 === 1;
+        ctx.fillStyle = isHeader ? "#e2e8f0" : isZebra ? "#e5e7eb" : "#ffffff";
+        ctx.fillRect(curX, curY, cw, rh);
+        ctx.strokeStyle = table.borderColor || "#334155";
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(curX, curY, cw, rh);
+
+        const rawCell = rows[r]?.[c];
+        const cellText = String(
+          typeof rawCell === "object" && rawCell !== null ? rawCell.text || "" : rawCell || "",
+        ).replace(/\uFFFC/g, "").trim();
+        if (cellText) {
+          ctx.fillStyle = "#0f172a";
+          ctx.font = `${isHeader ? "600 " : ""}${fontSize}px ${SANS_FONT_STACK}`;
+          ctx.textAlign = "center";
+          ctx.fillText(cellText, curX + cw / 2, curY + rh / 2, Math.max(8, cw - 16));
+        }
+        curX += cw;
+      }
+      curY += rh;
+    }
+    ctx.restore();
+  }
+
+  /**
+   * ラン配列を折り返して描画行リストへ変換する
+   */
+  function wrapStyledParagraph(ctx, para, maxWidth) {
+    const runs = para.runs || [];
+    if (runs.length === 0) return [{ runs: [], width: 0, maxFontSize: 20 }];
+
+    const lines = [];
+    let currentLineRuns = [];
+    let currentLineWidth = 0;
+    let currentMaxFs = 0;
+
+    const pushCurrentLine = () => {
+      lines.push({
+        runs: currentLineRuns,
+        width: currentLineWidth,
+        maxFontSize: currentMaxFs || 20,
+      });
+      currentLineRuns = [];
+      currentLineWidth = 0;
+      currentMaxFs = 0;
+    };
+
+    for (const run of runs) {
+      const font = buildFont(run);
+      ctx.font = font;
+      const runFs = Math.max(10, Number(run.fontSize) || 20);
+      let segment = "";
+
+      for (const ch of String(run.text || "")) {
+        const nextSeg = segment + ch;
+        const segW = ctx.measureText(nextSeg).width;
+        if (
+          (currentLineWidth + segW) > maxWidth && (currentLineRuns.length > 0 || segment.length > 0)
+        ) {
+          if (segment) {
+            const w = ctx.measureText(segment).width;
+            currentLineRuns.push({ ...run, text: segment, font, width: w });
+            currentLineWidth += w;
+            currentMaxFs = Math.max(currentMaxFs, runFs);
+          }
+          pushCurrentLine();
+          segment = ch === " " && currentLineRuns.length === 0 ? "" : ch;
+        } else {
+          segment = nextSeg;
+        }
+      }
+
+      if (segment) {
+        const w = ctx.measureText(segment).width;
+        currentLineRuns.push({ ...run, text: segment, font, width: w });
+        currentLineWidth += w;
+        currentMaxFs = Math.max(currentMaxFs, runFs);
+      }
+    }
+
+    if (currentLineRuns.length > 0 || lines.length === 0) {
+      pushCurrentLine();
+    }
+    return lines;
+  }
+
+  function measureUnwrappedLineWidth(ctx, para) {
+    let total = 0;
+    for (const run of para.runs || []) {
+      ctx.font = buildFont(run);
+      total += ctx.measureText(String(run.text || "")).width;
+    }
+    return total;
+  }
+
+  function drawRichTextItem(ctx, block, sceneW, _sceneH) {
+    const pad = block.padding || { top: 4, right: 4, bottom: 4, left: 4 };
+    const align = block.align || "left";
+    const paragraphs = block.paragraphs?.length ? block.paragraphs : [{
+      align,
+      lineHeight: block.lineHeight || 1.25,
+      runs: [{
+        text: String(block.plainText || block.text || ""),
+        fontSize: block.fontSize || 24,
+        color: block.color || "#000000",
+        bold: block.bold,
+        italic: block.italic,
+      }],
+    }];
+
+    const boxLeft = Number(block.resolvedX ?? block.x) || 0;
+    const boxTop = Number(block.resolvedY ?? block.y) || 0;
+    const rawW = Number(block.width) || 200;
+    const rawH = Number(block.height) || 48;
+    const isAutoWidthBox = Number(block.geomWidth || 0) === 0;
+
+    // geomWidth===0 は Keynote の「幅自動フィット」テキストボックスのため、
+    // naturalWidth ではなくスライド余白端までを最大折り返し幅にして不要な途中改行を防ぐ
+    let wrapWidth = Math.max(20, rawW - pad.left - pad.right);
+    if (isAutoWidthBox) {
+      if (align === "left") {
+        wrapWidth = Math.max(80, sceneW - block.x - pad.left - pad.right - 8);
+      } else if (align === "center") {
+        const halfSpan = Math.max(80, Math.min(block.x, sceneW - block.x));
+        wrapWidth = Math.min(sceneW - 32, halfSpan * 2);
+      } else {
+        wrapWidth = Math.max(80, block.x - 16);
+      }
+    }
+
+    // スライド上部の1行見出しは右上ページ番号と重ならないよう幅・倍率を調整する
+    const isHeaderTitle = !String(block.plainText || "").includes("\n") &&
+      boxTop < 90 &&
+      align === "left" &&
+      wrapWidth > 400;
+    let headerScale = 1;
+    if (isHeaderTitle && paragraphs.length === 1) {
+      const headerLimit = Math.max(400, sceneW - block.x - pad.left - 64);
+      wrapWidth = Math.min(wrapWidth, headerLimit);
+      const unwrappedW = measureUnwrappedLineWidth(ctx, paragraphs[0]);
+      if (unwrappedW > wrapWidth) {
+        headerScale = Math.max(0.88, (wrapWidth - 4) / unwrappedW);
+      }
+    }
+
+    const wrappedLines = [];
+    for (const para of paragraphs) {
+      const scaledPara = headerScale < 1
+        ? {
+          ...para,
+          runs: (para.runs || []).map((r) => ({
+            ...r,
+            fontSize: Math.max(12, Math.round((Number(r.fontSize) || 24) * headerScale)),
+          })),
+        }
+        : para;
+      const hasMono = (scaledPara.runs || []).some((r) =>
+        /menlo|monaco|courier|consolas|mono/i.test(String(r?.fontName || ""))
+      );
+      const rawLh = Number.isFinite(para.lineHeight) && para.lineHeight >= 1.0
+        ? para.lineHeight
+        : 1.25;
+      // 等幅フォント (Menlo等) は Keynote/CoreText の行メトリクス比 (~1.18) を掛けて再現する
+      const lhMult = hasMono ? rawLh * 1.18 : rawLh;
+      const lines = wrapStyledParagraph(ctx, scaledPara, wrapWidth);
+      for (const line of lines) {
+        const lineHeightPx = line.maxFontSize * lhMult;
+        wrappedLines.push({
+          ...line,
+          align: para.align || align,
+          lineHeightPx,
+        });
+      }
+    }
+
+    if (wrappedLines.length === 0) return;
+
+    // CoreText メトリクス由来の Keynote naturalHeight に合わせて行送りピッチを補正する
+    const lastLineFs = wrappedLines[wrappedLines.length - 1]?.maxFontSize || 24;
+    const rawBodyPitchSum = wrappedLines.slice(0, -1).reduce((s, l) => s + l.lineHeightPx, 0);
+    const availableNatH = Number(block.naturalHeight) > 0
+      ? Math.max(0, Number(block.naturalHeight) - pad.top - pad.bottom)
+      : 0;
+    if (
+      wrappedLines.length > 1 &&
+      rawBodyPitchSum > 0 &&
+      availableNatH > (rawBodyPitchSum + lastLineFs) * 1.02 &&
+      availableNatH <= (rawBodyPitchSum + lastLineFs) * 1.35
+    ) {
+      const yScale = (availableNatH - lastLineFs) / rawBodyPitchSum;
+      for (let i = 0; i < wrappedLines.length - 1; i++) {
+        wrappedLines[i].lineHeightPx *= yScale;
+      }
+    }
+
+    const totalTextHeight = wrappedLines.reduce((sum, l) => sum + l.lineHeightPx, 0);
+    const maxLineW = Math.max(0, ...wrappedLines.map((l) => l.width));
+    const effectiveW = isAutoWidthBox
+      ? Math.max(Number(block.naturalWidth) || 0, maxLineW + pad.left + pad.right)
+      : rawW;
+    const effectiveLeft = isAutoWidthBox && align === "center"
+      ? block.x - effectiveW / 2
+      : isAutoWidthBox && align === "right"
+      ? block.x - effectiveW
+      : isAutoWidthBox
+      ? block.x
+      : boxLeft;
+
+    let startY = boxTop + pad.top;
+    if (block.hasExplicitBox) {
+      if (block.verticalAlign === "middle") {
+        startY = boxTop + Math.max(pad.top, (rawH - totalTextHeight) / 2);
+      } else if (block.verticalAlign === "bottom") {
+        startY = boxTop + Math.max(pad.top, rawH - pad.bottom - totalTextHeight);
+      }
+    } else if (block.geomHeight === 0 && Number(block.naturalHeight) === 0) {
+      if (block.verticalAlign === "middle") startY = block.y - totalTextHeight / 2;
+      else if (block.verticalAlign === "bottom") startY = block.y - totalTextHeight;
+    } else if (block.verticalAlign === "middle") {
+      startY = block.y - totalTextHeight / 2;
+    } else if (block.verticalAlign === "bottom") {
+      startY = block.y - totalTextHeight + pad.top;
+    }
+
+    ctx.save();
+    if (block.hasExplicitBox) {
+      ctx.beginPath();
+      ctx.rect(boxLeft, boxTop, rawW, rawH);
+      ctx.clip();
+    }
+
+    // 自動幅テキストボックス自体の背景塗り/枠線 (薄紫・薄緑ラベル等) を文字実幅に合わせて描画
+    if (block.boxShapeStyle) {
+      const bs = block.boxShapeStyle;
+      const boxH = Math.max(
+        Number(block.naturalHeight) || 0,
+        totalTextHeight + pad.top + pad.bottom,
+      );
+      if (bs.fillColor) {
+        ctx.fillStyle = bs.fillColor;
+        ctx.fillRect(effectiveLeft, startY - pad.top, effectiveW, boxH);
+      }
+      if (Number(bs.strokeWidth) > 0 && bs.strokeColor) {
+        ctx.strokeStyle = bs.strokeColor;
+        ctx.lineWidth = Number(bs.strokeWidth);
+        ctx.strokeRect(effectiveLeft, startY - pad.top, effectiveW, boxH);
+      }
+    }
+
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+
+    let curY = startY;
+    for (const line of wrappedLines) {
+      const lineAlign = line.align || align;
+      const contentW = Math.max(20, effectiveW - pad.left - pad.right);
+      let curX = effectiveLeft + pad.left;
+      if (lineAlign === "center") {
+        curX = effectiveLeft + pad.left + (contentW - line.width) / 2;
+      } else if (lineAlign === "right") {
+        curX = effectiveLeft + pad.left + contentW - line.width;
+      }
+
+      for (const run of line.runs) {
+        if (!run.text) continue;
+        if (run.backgroundColor) {
+          ctx.fillStyle = run.backgroundColor;
+          ctx.fillRect(curX, curY, run.width + 1, line.maxFontSize * 1.15);
+        }
+        ctx.font = run.font;
+        const fillColor = resolveReadableColor(run.color, Boolean(run.backgroundColor));
+        ctx.fillStyle = fillColor;
+        ctx.fillText(run.text, curX, curY);
+
+        const fs = Math.max(10, Number(run.fontSize) || 20);
+        if (run.underline) {
+          ctx.strokeStyle = fillColor;
+          ctx.lineWidth = Math.max(1, fs * 0.06);
+          ctx.beginPath();
+          ctx.moveTo(curX, curY + fs * 0.96);
+          ctx.lineTo(curX + run.width, curY + fs * 0.96);
+          ctx.stroke();
+        }
+        if (run.strikethru) {
+          ctx.strokeStyle = fillColor;
+          ctx.lineWidth = Math.max(1.5, fs * 0.07);
+          ctx.beginPath();
+          ctx.moveTo(curX, curY + fs * 0.5);
+          ctx.lineTo(curX + run.width, curY + fs * 0.5);
+          ctx.stroke();
+        }
+        curX += run.width;
+      }
+      curY += line.lineHeightPx;
+    }
+    ctx.restore();
+  }
+
+  class CanvasRenderer {
+    /**
+     * 抽出済みシーン群をマルチページ PDF バイト列へ描画する
+     * @param {{ scenes: Array<object> }} doc
+     * @param {{ keyBytes?: Uint8Array, maxRenderWidth?: number, jpegQuality?: number }} [options]
+     * @returns {Promise<{ ok: boolean, pdfBytes?: Uint8Array, pageCount?: number, reason?: string }>}
+     */
+    static async renderDocumentToPdf(doc, options = {}) {
+      const PdfBuilder = root.PdfBuilder || globalThis.ManabaExt?.PdfBuilder;
+      if (!PdfBuilder) {
+        return { ok: false, reason: "pdf_builder_unavailable" };
+      }
+
+      const scenes = doc?.scenes || [];
+      if (scenes.length === 0) {
+        return { ok: false, reason: "no_slides_decoded" };
+      }
+
+      const ZipReaderClass = root.ZipReader || globalThis.ManabaExt?.ZipReader;
+      let zipReader = null;
+      if (options.keyBytes && ZipReaderClass) {
+        try {
+          zipReader = new ZipReaderClass(options.keyBytes);
+        } catch {
+          zipReader = null;
+        }
+      }
+
+      const maxRenderWidth = options.maxRenderWidth || DEFAULT_MAX_RENDER_WIDTH;
+      const jpegQuality = options.jpegQuality || DEFAULT_JPEG_QUALITY;
+      const pages = [];
+
+      for (const scene of scenes) {
+        const sceneW = Math.max(320, Number(scene.width) || 1920);
+        const sceneH = Math.max(240, Number(scene.height) || 1080);
+        const scale = Math.min(1, maxRenderWidth / sceneW);
+        const pixelWidth = Math.max(1, Math.round(sceneW * scale));
+        const pixelHeight = Math.max(1, Math.round(sceneH * scale));
+
+        const rendered = await CanvasRenderer.#renderScene(
+          scene,
+          sceneW,
+          sceneH,
+          scale,
+          pixelWidth,
+          pixelHeight,
+          zipReader,
+          jpegQuality,
+        );
+        if (!rendered.ok) return rendered;
+        pages.push(rendered.page);
+      }
+
+      const pdfBytes = PdfBuilder.buildFromJpegPages(pages);
+      return {
+        ok: true,
+        pdfBytes,
+        pageCount: pages.length,
+      };
+    }
+
+    static async #renderScene(
+      scene,
+      sceneW,
+      sceneH,
+      scale,
+      pixelWidth,
+      pixelHeight,
+      zipReader,
+      jpegQuality,
+    ) {
+      const candidates = [];
+      if (typeof OffscreenCanvas === "function") {
+        candidates.push(() => {
+          const canvas = new OffscreenCanvas(pixelWidth, pixelHeight);
+          return { canvas, ctx: canvas.getContext("2d") };
+        });
+      }
+      if (typeof document !== "undefined") {
+        candidates.push(() => {
+          const canvas = document.createElement("canvas");
+          canvas.width = pixelWidth;
+          canvas.height = pixelHeight;
+          return { canvas, ctx: canvas.getContext("2d") };
+        });
+      }
+      if (candidates.length === 0) {
+        return { ok: false, reason: "canvas_unavailable" };
+      }
+
+      let lastErr = null;
+      for (const makeCanvas of candidates) {
+        try {
+          const { canvas, ctx } = makeCanvas();
+          if (!canvas || !ctx) continue;
+
+          ctx.save();
+          ctx.scale(scale, scale);
+          await CanvasRenderer.#drawScene(ctx, scene, sceneW, sceneH, zipReader);
+          ctx.restore();
+
+          const jpegBytes = await CanvasRenderer.#encodeJpeg(canvas, jpegQuality);
+          return {
+            ok: true,
+            page: {
+              jpegBytes,
+              pixelWidth,
+              pixelHeight,
+              pageWidthPt: sceneW * 0.5,
+              pageHeightPt: sceneH * 0.5,
+            },
+          };
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+
+      return {
+        ok: false,
+        reason: lastErr
+          ? `canvas_render_failed:${lastErr instanceof Error ? lastErr.message : String(lastErr)}`
+          : "canvas_unavailable",
+      };
+    }
+
+    static async #drawScene(ctx, scene, sceneW, sceneH, zipReader) {
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, sceneW, sceneH);
+
+      const items = [...(scene.items || [])].sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0));
+      for (const item of items) {
+        try {
+          if (item.kind === "image") {
+            await CanvasRenderer.#drawImage(ctx, item, zipReader);
+          } else if (item.kind === "chart") {
+            CanvasRenderer.#drawChart(ctx, item);
+          } else if (item.kind === "table") {
+            drawTableItem(ctx, item);
+          } else if (item.kind === "connection") {
+            drawConnectionItem(ctx, item);
+          } else if (item.kind === "shape") {
+            drawShapeItem(ctx, item);
+          } else if (item.kind === "text") {
+            drawRichTextItem(ctx, item, sceneW, sceneH);
+          }
+        } catch {
+          // 個別要素のエラーでページ全体の描画を中断しない
+        }
+      }
+    }
+
+    static async #drawImage(ctx, obj, zipReader) {
+      const resolved = await CanvasRenderer.#resolveImageBytes(obj, zipReader);
+      const x = Number(obj.x) || 0;
+      const y = Number(obj.y) || 0;
+      const w = Math.abs(Number(obj.width) || 0);
+      const h = Math.abs(Number(obj.height) || 0);
+      if (w <= 0 || h <= 0 || !resolved) return;
+
+      const blob = new Blob([resolved.bytes], { type: resolved.mimeType });
+      const bitmap = await CanvasRenderer.#decodeImageBitmap(blob);
+      ctx.save();
+      if (obj.angle) {
+        const cx = x + w / 2;
+        const cy = y + h / 2;
+        ctx.translate(cx, cy);
+        ctx.rotate(toCanvasRadians(obj.angle));
+        ctx.drawImage(bitmap, -w / 2, -h / 2, w, h);
+      } else {
+        ctx.drawImage(bitmap, x, y, w, h);
+      }
+      ctx.restore();
+      bitmap.close?.();
+    }
+
+    static async #resolveImageBytes(obj, zipReader) {
+      if (!(obj?.bytes instanceof Uint8Array) || obj.bytes.length === 0) return null;
+      const isPdf = obj.bytes.length >= 5 &&
+        obj.bytes[0] === 0x25 &&
+        obj.bytes[1] === 0x50 &&
+        obj.bytes[2] === 0x44 &&
+        obj.bytes[3] === 0x46;
+      if (!isPdf) {
+        return { bytes: obj.bytes, mimeType: obj.mimeType || "image/png" };
+      }
+      if (!zipReader) return null;
+      const entries = zipReader.listEntries();
+      const pdfEntry = entries.find((e) =>
+        /\.pdf$/i.test(e.name) && e.uncompressedSize === obj.bytes.length
+      );
+      const match = pdfEntry?.name?.match(/pasted-image-(\d+)\.pdf$/i);
+      if (match?.[1]) {
+        const idNum = Number(match[1]);
+        for (
+          const cand of [
+            `Data/pasted-image-small-${idNum + 1}.png`,
+            `Data/pasted-image-small-${idNum}.png`,
+          ]
+        ) {
+          const pngBytes = await zipReader.readEntry(cand);
+          if (pngBytes?.length) return { bytes: pngBytes, mimeType: "image/png" };
+        }
+      }
+      return null;
+    }
+
+    static async #decodeImageBitmap(blob) {
+      if (typeof createImageBitmap === "function") {
+        return await createImageBitmap(blob);
+      }
+      if (typeof document !== "undefined") {
+        const url = URL.createObjectURL(blob);
+        try {
+          const img = new Image();
+          await new Promise((resolve, reject) => {
+            img.onload = resolve;
+            img.onerror = reject;
+            img.src = url;
+          });
+          return img;
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+      }
+      throw new Error("Image decoding unavailable");
+    }
+
+    static #drawChart(ctx, obj) {
+      const chart = obj.chart;
+      if (!chart?.series?.length || !chart.categories?.length) return;
+      ctx.save();
+      const values = chart.series.flatMap((s) => s.values).filter(Number.isFinite);
+      const maxVal = Math.max(25, Math.ceil(Math.max(...values, 0) / 25) * 25);
+      const colors = ["#0b9fe8", "#58d52f", "#f5a623", "#9b59b6", "#ef4444", "#14b8a6"];
+
+      ctx.strokeStyle = "#334155";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(obj.x, obj.y + obj.height);
+      ctx.lineTo(obj.x + obj.width, obj.y + obj.height);
+      ctx.stroke();
+
+      const groupW = obj.width / chart.categories.length;
+      const usableW = groupW * 0.8;
+      const barW = usableW / chart.series.length;
+
+      if (chart.type === "bar") {
+        chart.categories.forEach((_c, cIdx) => {
+          chart.series.forEach((series, sIdx) => {
+            const val = Number(series.values[cIdx] || 0);
+            const bh = Math.max(0, Math.min(obj.height, (val / maxVal) * obj.height));
+            ctx.fillStyle = colors[sIdx % colors.length];
+            ctx.fillRect(
+              obj.x + cIdx * groupW + (groupW - usableW) / 2 + sIdx * barW,
+              obj.y + obj.height - bh,
+              Math.max(2, barW - 2),
+              bh,
+            );
+          });
+        });
+      } else {
+        chart.series.forEach((series, sIdx) => {
+          ctx.strokeStyle = colors[sIdx % colors.length];
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          series.values.forEach((val, idx) => {
+            const px = obj.x + idx * groupW + groupW / 2;
+            const py = obj.y + obj.height -
+              Math.max(0, Math.min(obj.height, (Number(val || 0) / maxVal) * obj.height));
+            if (idx === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          });
+          ctx.stroke();
+        });
+      }
+      ctx.restore();
+    }
+
+    static async #encodeJpeg(canvas, quality) {
+      if (typeof canvas.convertToBlob === "function") {
+        const blob = await canvas.convertToBlob({ type: "image/jpeg", quality });
+        return new Uint8Array(await blob.arrayBuffer());
+      }
+      if (typeof canvas.toBlob === "function") {
+        const blob = await new Promise((resolve, reject) => {
+          canvas.toBlob(
+            (b) => (b ? resolve(b) : reject(new Error("canvas.toBlob returned null"))),
+            "image/jpeg",
+            quality,
+          );
+        });
+        return new Uint8Array(await blob.arrayBuffer());
+      }
+      if (typeof canvas.toDataURL === "function") {
+        const dataUrl = canvas.toDataURL("image/jpeg", quality);
+        const comma = dataUrl.indexOf(",");
+        if (comma >= 0) {
+          const bin = atob(dataUrl.slice(comma + 1));
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          return bytes;
+        }
+      }
+      throw new Error("Canvas JPEG encoding is not supported");
+    }
+  }
+
+  root.CanvasRenderer = CanvasRenderer;
+})();
