@@ -101,6 +101,32 @@
     return (-(Number(angleDegrees) || 0) * Math.PI) / 180;
   }
 
+  function isDarkColor(color) {
+    if (!color) return false;
+    const m = String(color).match(
+      /rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i,
+    );
+    if (!m) return false;
+    const r = Number(m[1]);
+    const g = Number(m[2]);
+    const b = Number(m[3]);
+    const a = m[4] !== undefined ? Number(m[4]) : 1;
+    if (a < 0.35) return false;
+    return 0.299 * r + 0.587 * g + 0.114 * b < 145;
+  }
+
+  function hasDarkShapeOrSceneBackground(block, sceneBackground) {
+    const bgFill = block?.shapeFillColor || block?.boxShapeStyle?.fillColor;
+    if (bgFill) return isDarkColor(bgFill);
+    const bgGrad = block?.shapeFillGradient || block?.boxShapeStyle?.fillGradient;
+    if (bgGrad?.stops?.length) return isDarkColor(bgGrad.stops[0].color);
+    if (sceneBackground?.fillColor) return isDarkColor(sceneBackground.fillColor);
+    if (sceneBackground?.fillGradient?.stops?.length) {
+      return isDarkColor(sceneBackground.fillGradient.stops[0].color);
+    }
+    return false;
+  }
+
   function resolveReadableColor(rawColor, hasBackground = false) {
     const color = String(rawColor || "#000000");
     if (hasBackground) return color;
@@ -307,6 +333,178 @@
     ctx.restore();
   }
 
+  function buildCanvasFillStyle(ctx, style, rx, ry, absW, absH) {
+    const grad = style?.fillGradient;
+    if (grad && Array.isArray(grad.stops) && grad.stops.length > 0) {
+      const cx = rx + absW / 2;
+      const cy = ry + absH / 2;
+      let canvasGrad = null;
+      if (grad.type === "radial" && typeof ctx.createRadialGradient === "function") {
+        canvasGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.max(absW, absH) / 2);
+      } else if (typeof ctx.createLinearGradient === "function") {
+        const rawAngle = Number(grad.angle || 0);
+        const rad = Math.abs(rawAngle) > Math.PI * 2 + 0.01 ? (rawAngle * Math.PI) / 180 : rawAngle;
+        const r = Math.hypot(absW, absH) / 2;
+        const dx = Math.cos(rad) * r;
+        const dy = Math.sin(rad) * r;
+        canvasGrad = ctx.createLinearGradient(cx - dx, cy + dy, cx + dx, cy - dy);
+      }
+      if (canvasGrad) {
+        for (const st of grad.stops) {
+          canvasGrad.addColorStop(st.fraction, st.color);
+        }
+        return canvasGrad;
+      }
+      return grad.stops[0].color;
+    }
+    return style?.fillColor || null;
+  }
+
+  function traceRoundedRectPath(ctx, x, y, w, h, radius) {
+    const r = Math.max(0, Math.min(Number(radius) || 0, w / 2, h / 2));
+    if (r <= 0) {
+      ctx.rect(x, y, w, h);
+      return;
+    }
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
+
+  function traceShapePath(ctx, pathInfo, rx, ry, absW, absH) {
+    ctx.beginPath();
+    if (pathInfo?.elements?.length > 0) {
+      const natW = Number(pathInfo.naturalWidth) || 0;
+      const natH = Number(pathInfo.naturalHeight) || 0;
+      const sx = natW > 0 ? absW / natW : 1;
+      const sy = natH > 0 ? absH / natH : 1;
+      let hasStarted = false;
+      for (const el of pathInfo.elements) {
+        const pts = el.points || [];
+        const t = Number(el.type);
+        if (t === 1 && pts[0]) {
+          ctx.moveTo(rx + pts[0].x * sx, ry + pts[0].y * sy);
+          hasStarted = true;
+        } else if (t === 2 && pts[0]) {
+          if (!hasStarted) {
+            ctx.moveTo(rx + pts[0].x * sx, ry + pts[0].y * sy);
+            hasStarted = true;
+          } else {
+            ctx.lineTo(rx + pts[0].x * sx, ry + pts[0].y * sy);
+          }
+        } else if (t === 3 && pts.length >= 2 && typeof ctx.quadraticCurveTo === "function") {
+          ctx.quadraticCurveTo(
+            rx + pts[0].x * sx,
+            ry + pts[0].y * sy,
+            rx + pts[1].x * sx,
+            ry + pts[1].y * sy,
+          );
+          hasStarted = true;
+        } else if (t === 4 && pts.length >= 3 && typeof ctx.bezierCurveTo === "function") {
+          ctx.bezierCurveTo(
+            rx + pts[0].x * sx,
+            ry + pts[0].y * sy,
+            rx + pts[1].x * sx,
+            ry + pts[1].y * sy,
+            rx + pts[2].x * sx,
+            ry + pts[2].y * sy,
+          );
+          hasStarted = true;
+        } else if (t === 5) {
+          ctx.closePath();
+        }
+      }
+      if (hasStarted) return;
+    }
+
+    if (pathInfo?.scalarType !== undefined) {
+      if (pathInfo.scalarType === 0) {
+        const natW = Number(pathInfo.naturalWidth) || absW;
+        const scale = natW > 0 ? absW / natW : 1;
+        traceRoundedRectPath(ctx, rx, ry, absW, absH, (pathInfo.scalarValue || 12) * scale);
+        return;
+      }
+      if (pathInfo.scalarType === 1) {
+        const sides = Math.max(3, Math.round(pathInfo.scalarValue || 5));
+        const cx = rx + absW / 2;
+        const cy = ry + absH / 2;
+        for (let i = 0; i < sides; i++) {
+          const a = -Math.PI / 2 + (i * 2 * Math.PI) / sides;
+          const px = cx + (absW / 2) * Math.cos(a);
+          const py = cy + (absH / 2) * Math.sin(a);
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        return;
+      }
+      if (pathInfo.scalarType === 2) {
+        const tip = Math.min(
+          absW * 0.45,
+          Math.max(absW * 0.15, Number(pathInfo.scalarValue) || absW * 0.25),
+        );
+        ctx.moveTo(rx, ry);
+        ctx.lineTo(rx + absW - tip, ry);
+        ctx.lineTo(rx + absW, ry + absH / 2);
+        ctx.lineTo(rx + absW - tip, ry + absH);
+        ctx.lineTo(rx, ry + absH);
+        ctx.lineTo(rx + tip, ry + absH / 2);
+        ctx.closePath();
+        return;
+      }
+    }
+
+    if (pathInfo?.pointType !== undefined) {
+      if (pathInfo.pointType === 100) {
+        // 5-point star
+        const cx = rx + absW / 2;
+        const cy = ry + absH / 2;
+        const innerRatio = 0.4;
+        for (let i = 0; i < 10; i++) {
+          const rRatio = i % 2 === 0 ? 1 : innerRatio;
+          const a = -Math.PI / 2 + (i * Math.PI) / 5;
+          const px = cx + (absW / 2) * rRatio * Math.cos(a);
+          const py = cy + (absH / 2) * rRatio * Math.sin(a);
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        return;
+      }
+      if (pathInfo.pointType === 200) {
+        // Plus
+        const t = Math.min(absW, absH) / 3;
+        const x1 = rx + (absW - t) / 2;
+        const x2 = x1 + t;
+        const y1 = ry + (absH - t) / 2;
+        const y2 = y1 + t;
+        ctx.moveTo(x1, ry);
+        ctx.lineTo(x2, ry);
+        ctx.lineTo(x2, y1);
+        ctx.lineTo(rx + absW, y1);
+        ctx.lineTo(rx + absW, y2);
+        ctx.lineTo(x2, y2);
+        ctx.lineTo(x2, ry + absH);
+        ctx.lineTo(x1, ry + absH);
+        ctx.lineTo(x1, y2);
+        ctx.lineTo(rx, y2);
+        ctx.lineTo(rx, y1);
+        ctx.lineTo(x1, y1);
+        ctx.closePath();
+        return;
+      }
+    }
+
+    ctx.rect(rx, ry, absW, absH);
+  }
+
   function drawShapeItem(ctx, item) {
     const x = Number(item.x) || 0;
     const y = Number(item.y) || 0;
@@ -317,7 +515,6 @@
     const style = item.shapeStyle || {};
     const strokeWidth = Number(style.strokeWidth) || 0;
     const strokeColor = style.strokeColor;
-    const fillColor = style.fillColor;
 
     ctx.save();
     if (Number.isFinite(style.opacity) && style.opacity < 1) {
@@ -376,10 +573,18 @@
     const rx = w >= 0 ? x : x + w;
     const ry = h >= 0 ? y : y + h;
 
-    ctx.beginPath();
-    ctx.rect(rx, ry, absW, absH);
-    if (fillColor) {
-      ctx.fillStyle = fillColor;
+    if (item.pathInfo?.horizontalFlip || item.pathInfo?.verticalFlip) {
+      const cx = rx + absW / 2;
+      const cy = ry + absH / 2;
+      ctx.translate(cx, cy);
+      ctx.scale(item.pathInfo.horizontalFlip ? -1 : 1, item.pathInfo.verticalFlip ? -1 : 1);
+      ctx.translate(-cx, -cy);
+    }
+
+    traceShapePath(ctx, item.pathInfo, rx, ry, absW, absH);
+    const fillStyle = buildCanvasFillStyle(ctx, style, rx, ry, absW, absH);
+    if (fillStyle) {
+      ctx.fillStyle = fillStyle;
       ctx.fill();
     }
     if (strokeWidth > 0 && strokeColor) {
@@ -477,39 +682,54 @@
       let curX = table.x;
       for (let c = 0; c < colCount; c++) {
         const cw = colWidths[c] || totalW / colCount;
+        const rawCell = rows[r]?.[c];
+        const cellObj = typeof rawCell === "object" && rawCell !== null ? rawCell : null;
         const isHeader = r < (table.headerRows || 0) || c < (table.headerColumns || 0);
         const isZebra = !isHeader && r % 2 === 1;
-        ctx.fillStyle = isHeader ? "#e2e8f0" : isZebra ? "#e5e7eb" : "#ffffff";
+        ctx.fillStyle = cellObj?.fillColor ||
+          (isHeader ? "#e2e8f0" : isZebra ? "#e5e7eb" : "#ffffff");
         ctx.fillRect(curX, curY, cw, rh);
         ctx.strokeStyle = table.borderColor || "#334155";
         ctx.lineWidth = 1.5;
         ctx.strokeRect(curX, curY, cw, rh);
 
-        const rawCell = rows[r]?.[c];
-        const cellText = String(
-          typeof rawCell === "object" && rawCell !== null ? rawCell.text || "" : rawCell || "",
-        ).replace(/\uFFFC/g, "").trim();
+        const cellText = String(cellObj ? cellObj.text || "" : rawCell || "")
+          .replace(/\uFFFC/g, "")
+          .trim();
         if (cellText) {
-          const cellFont = `${isHeader ? "600 " : ""}${fontSize}px ${SANS_FONT_STACK}`;
-          const metrics = measureFontMetrics(ctx, cellFont, fontSize);
+          const cellFs = Number(cellObj?.fontSize) || fontSize;
+          const cellFont = `${
+            isHeader || cellObj?.bold ? "600 " : ""
+          }${cellFs}px ${SANS_FONT_STACK}`;
+          const metrics = measureFontMetrics(ctx, cellFont, cellFs);
           const baselineY = curY + (rh + metrics.ascent - metrics.descent) / 2;
-          ctx.fillStyle = "#0f172a";
+          ctx.fillStyle = cellObj?.color || "#0f172a";
           ctx.font = cellFont;
-          ctx.textAlign = "center";
+          const cellAlign = cellObj?.align || "center";
+          ctx.textAlign = cellAlign;
           ctx.textBaseline = "alphabetic";
           const maxCellW = Math.max(8, cw - 16);
-          ctx.fillText(cellText, curX + cw / 2, baselineY, maxCellW);
+          const drawX = cellAlign === "left"
+            ? curX + 8
+            : cellAlign === "right"
+            ? curX + cw - 8
+            : curX + cw / 2;
+          ctx.fillText(cellText, drawX, baselineY, maxCellW);
           if (textLines) {
             const measuredW = Number(ctx.measureText(cellText).width) || 0;
             const drawnW = Math.min(measuredW, maxCellW);
-            const cellX = curX + (cw - drawnW) / 2;
+            const cellX = cellAlign === "left"
+              ? curX + 8
+              : cellAlign === "right"
+              ? curX + cw - 8 - drawnW
+              : curX + (cw - drawnW) / 2;
             textLines.push({
               x: cellX,
               y: baselineY,
-              fontSize,
+              fontSize: cellFs,
               runs: [{
                 text: cellText,
-                fontSize,
+                fontSize: cellFs,
                 isMono: false,
                 width: drawnW,
                 chars: collectCharEntries(ctx, cellFont, cellText, drawnW, charCache),
@@ -524,15 +744,60 @@
     ctx.restore();
   }
 
+  const NO_LINE_START_RE =
+    /^[、。，．・：；？！゛゜ゝゞヽヾー’”）〕］｝〉》」』】°′″℃％‰.,!?;:)\]}]/;
+  const NO_LINE_END_RE = /^[（〔［｛〈《「『【‘“(\[{]/;
+
+  function tokenizeRunText(text) {
+    const tokens = [];
+    const str = String(text || "");
+    let i = 0;
+    while (i < str.length) {
+      const ch = str[i];
+      if (ch === "\u2028" || ch === "\r") {
+        tokens.push({ text: ch, isBreak: true });
+        i++;
+      } else if (ch === " " || ch === "\t") {
+        tokens.push({ text: ch, isSpace: true });
+        i++;
+      } else if (/[A-Za-z0-9_'".,!?;:\-/]/.test(ch)) {
+        let j = i + 1;
+        while (j < str.length && /[A-Za-z0-9_'".,!?;:\-]/.test(str[j])) {
+          j++;
+        }
+        tokens.push({ text: str.slice(i, j), isWord: j - i > 1 });
+        i = j;
+      } else {
+        tokens.push({ text: ch });
+        i++;
+      }
+    }
+    return tokens;
+  }
+
   /**
-   * ラン配列を折り返して描画行リストへ変換する
+   * ラン配列をワードラップ・日本語禁則を考慮して描画行リストへ変換する
    */
   function wrapStyledParagraph(ctx, para, maxWidth, fallbackFontSize = 24) {
-    const runs = para.runs || [];
+    const baseRuns = para.runs || [];
     const defaultFs = Math.max(10, Number(para.fontSize) || Number(fallbackFontSize) || 24);
-    if (runs.length === 0) {
+    if (baseRuns.length === 0) {
       return [{ runs: [], width: 0, maxFontSize: defaultFs, lineIndexInPara: 0 }];
     }
+
+    const runs = para.listMarker
+      ? [
+        {
+          ...baseRuns[0],
+          text: para.listMarker,
+          underline: false,
+          strikethru: false,
+          backgroundColor: null,
+          isListMarker: true,
+        },
+        ...baseRuns,
+      ]
+      : baseRuns;
 
     const firstLineIndent = Math.max(0, Number(para.firstLineIndent) || 0);
     const leftIndent = Math.max(0, Number(para.leftIndent) || 0);
@@ -559,48 +824,111 @@
       currentMaxFs = 0;
     };
 
+    const appendPiece = (run, font, runFs, text, width) => {
+      const last = currentLineRuns[currentLineRuns.length - 1];
+      if (last && last.font === font && last._runRef === run) {
+        last.text += text;
+        last.width += width;
+      } else {
+        currentLineRuns.push({ ...run, _runRef: run, text, font, width });
+      }
+      currentLineWidth += width;
+      currentMaxFs = Math.max(currentMaxFs, runFs);
+    };
+
     for (const run of runs) {
       const font = buildFont(run);
       ctx.font = font;
       const runFs = Math.max(10, Number(run.fontSize) || defaultFs);
-      let segment = "";
+      const tokens = tokenizeRunText(run.text);
 
-      for (const ch of String(run.text || "")) {
-        if (ch === "\u2028" || ch === "\r") {
-          if (segment) {
-            const w = ctx.measureText(segment).width;
-            currentLineRuns.push({ ...run, text: segment, font, width: w });
-            currentLineWidth += w;
-            currentMaxFs = Math.max(currentMaxFs, runFs);
-            segment = "";
-          }
+      for (let tIdx = 0; tIdx < tokens.length; tIdx++) {
+        const tok = tokens[tIdx];
+        if (tok.isBreak) {
           pushCurrentLine();
           continue;
         }
-        const nextSeg = segment + ch;
-        const segW = ctx.measureText(nextSeg).width;
-        if (
-          (currentLineWidth + segW) > lineMaxWidth(lines.length) &&
-          (currentLineRuns.length > 0 || segment.length > 0)
-        ) {
-          if (segment) {
-            const w = ctx.measureText(segment).width;
-            currentLineRuns.push({ ...run, text: segment, font, width: w });
-            currentLineWidth += w;
-            currentMaxFs = Math.max(currentMaxFs, runFs);
-          }
-          pushCurrentLine();
-          segment = ch === " " && currentLineRuns.length === 0 ? "" : ch;
-        } else {
-          segment = nextSeg;
-        }
-      }
 
-      if (segment) {
-        const w = ctx.measureText(segment).width;
-        currentLineRuns.push({ ...run, text: segment, font, width: w });
-        currentLineWidth += w;
-        currentMaxFs = Math.max(currentMaxFs, runFs);
+        const tokW = ctx.measureText(tok.text).width;
+        const maxW = lineMaxWidth(lines.length);
+
+        if (
+          (currentLineWidth + tokW) > maxW &&
+          currentLineRuns.length > 0
+        ) {
+          // 行頭スペースは折り返し時に捨てる
+          if (tok.isSpace) {
+            pushCurrentLine();
+            continue;
+          }
+
+          // 日本語行頭禁則: 次トークンが行頭禁則文字なら直前1文字を追い出す
+          let carriedText = "";
+          let carriedRun = null;
+          if (NO_LINE_START_RE.test(tok.text) && currentLineRuns.length > 0) {
+            const lastRun = currentLineRuns[currentLineRuns.length - 1];
+            if (lastRun.text.length > 1 && !NO_LINE_START_RE.test(lastRun.text.slice(-1))) {
+              const popped = lastRun.text.slice(-1);
+              lastRun.text = lastRun.text.slice(0, -1);
+              ctx.font = lastRun.font;
+              const newW = ctx.measureText(lastRun.text).width;
+              currentLineWidth -= lastRun.width - newW;
+              lastRun.width = newW;
+              carriedText = popped;
+              carriedRun = lastRun;
+              ctx.font = font;
+            }
+          }
+
+          pushCurrentLine();
+          if (carriedText && carriedRun) {
+            ctx.font = carriedRun.font;
+            const cw = ctx.measureText(carriedText).width;
+            appendPiece(
+              carriedRun._runRef || carriedRun,
+              carriedRun.font,
+              carriedRun.fontSize || runFs,
+              carriedText,
+              cw,
+            );
+            ctx.font = font;
+          }
+        }
+
+        // 1単語だけで行幅を超える場合のみ文字単位で分割
+        if (tok.isWord && tokW > lineMaxWidth(lines.length) && currentLineRuns.length === 0) {
+          let seg = "";
+          for (const ch of tok.text) {
+            const nextSeg = seg + ch;
+            const segW = ctx.measureText(nextSeg).width;
+            if (segW > lineMaxWidth(lines.length) && seg.length > 0) {
+              appendPiece(run, font, runFs, seg, ctx.measureText(seg).width);
+              pushCurrentLine();
+              seg = ch;
+            } else {
+              seg = nextSeg;
+            }
+          }
+          if (seg) {
+            appendPiece(run, font, runFs, seg, ctx.measureText(seg).width);
+          }
+          continue;
+        }
+
+        // 行末禁則: 現在の行末に開き括弧が来て次トークンが溢れそうな場合、次行へ送る
+        if (
+          NO_LINE_END_RE.test(tok.text) &&
+          tIdx + 1 < tokens.length &&
+          currentLineRuns.length > 0
+        ) {
+          const nextTok = tokens[tIdx + 1];
+          const nextW = nextTok.isBreak ? 0 : ctx.measureText(nextTok.text).width;
+          if (currentLineWidth + tokW + nextW > lineMaxWidth(lines.length)) {
+            pushCurrentLine();
+          }
+        }
+
+        appendPiece(run, font, runFs, tok.text, tokW);
       }
     }
 
@@ -700,7 +1028,15 @@
     return total;
   }
 
-  function drawRichTextItem(ctx, block, sceneW, _sceneH, textLines = null, charCache = new Map()) {
+  function drawRichTextItem(
+    ctx,
+    block,
+    sceneW,
+    _sceneH,
+    textLines = null,
+    charCache = new Map(),
+    sceneBackground = null,
+  ) {
     const pad = block.padding || { top: 4, right: 4, bottom: 4, left: 4 };
     const align = block.align || "left";
     const blockFallbackFs = Math.max(10, Number(block.fontSize) || 24);
@@ -905,7 +1241,11 @@
           );
         }
         ctx.font = run.font;
-        const fillColor = resolveReadableColor(run.color, Boolean(run.backgroundColor));
+        const hasDarkBg = hasDarkShapeOrSceneBackground(block, sceneBackground);
+        const fillColor = resolveReadableColor(
+          run.color,
+          Boolean(run.backgroundColor) || hasDarkBg,
+        );
         ctx.fillStyle = fillColor;
         ctx.fillText(run.text, curX, baselineY);
 
@@ -1080,7 +1420,8 @@
     }
 
     static async #drawScene(ctx, scene, sceneW, sceneH, zipReader) {
-      ctx.fillStyle = "#ffffff";
+      const bgStyle = buildCanvasFillStyle(ctx, scene.background, 0, 0, sceneW, sceneH);
+      ctx.fillStyle = bgStyle || "#ffffff";
       ctx.fillRect(0, 0, sceneW, sceneH);
 
       const textLines = [];
@@ -1099,7 +1440,7 @@
           } else if (item.kind === "shape") {
             drawShapeItem(ctx, item);
           } else if (item.kind === "text") {
-            drawRichTextItem(ctx, item, sceneW, sceneH, textLines, charCache);
+            drawRichTextItem(ctx, item, sceneW, sceneH, textLines, charCache, scene.background);
           }
         } catch {
           // 個別要素のエラーでページ全体の描画を中断しない
@@ -1119,6 +1460,19 @@
       const blob = new Blob([resolved.bytes], { type: resolved.mimeType });
       const bitmap = await CanvasRenderer.#decodeImageBitmap(blob);
       ctx.save();
+      if (Number.isFinite(obj.opacity) && obj.opacity < 1) {
+        ctx.globalAlpha = obj.opacity;
+      }
+      if (obj.maskRect) {
+        ctx.beginPath();
+        ctx.rect(
+          x + obj.maskRect.x,
+          y + obj.maskRect.y,
+          obj.maskRect.width,
+          obj.maskRect.height,
+        );
+        ctx.clip();
+      }
       if (obj.angle) {
         const cx = x + w / 2;
         const cy = y + h / 2;
