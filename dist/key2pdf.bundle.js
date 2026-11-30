@@ -214,13 +214,268 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
 })();
 
 ;
-// shared/pdf_builder.js — 外部依存ゼロのマルチページ JPEG -> PDF 1.4 バイナリビルダー
+// src/pdf_builder.js — 外部依存ゼロのマルチページ JPEG + 選択可能透明テキスト層 PDF 1.4 ビルダー
 
 (() => {
-  const root = globalThis.ManabaExt ?? (globalThis.ManabaExt = {});
+  const root = globalThis.Key2Pdf ?? (globalThis.Key2Pdf = {});
+
+  function writeU16(buf, offset, val) {
+    buf[offset] = (val >>> 8) & 0xff;
+    buf[offset + 1] = val & 0xff;
+  }
+
+  function writeI16(buf, offset, val) {
+    writeU16(buf, offset, val < 0 ? val + 0x10000 : val);
+  }
+
+  function writeU32(buf, offset, val) {
+    buf[offset] = (val >>> 24) & 0xff;
+    buf[offset + 1] = (val >>> 16) & 0xff;
+    buf[offset + 2] = (val >>> 8) & 0xff;
+    buf[offset + 3] = val & 0xff;
+  }
 
   /**
-   * 複数ページの JPEG 画像を標準 PDF 1.4 ドキュメントに組み立てるクラス
+   * 透明テキスト層 (3 Tr) のグリフ境界・選択高さを正しく定義するための最小 TrueType フォントを生成する
+   * @returns {Uint8Array}
+   */
+  function buildMinimalTrueTypeFont() {
+    // 1 グリフ (GID 0: [0, -200]..[500, 800]) を持つ最小 SFNT
+    const glyf = new Uint8Array(36); // 34 バイト本体 + 4 バイト境界パディング
+    const gdv = new DataView(glyf.buffer);
+    gdv.setInt16(0, 1, false); // numberOfContours
+    gdv.setInt16(2, 0, false); // xMin
+    gdv.setInt16(4, -200, false); // yMin
+    gdv.setInt16(6, 500, false); // xMax
+    gdv.setInt16(8, 800, false); // yMax
+    gdv.setUint16(10, 3, false); // endPtsOfContours[0]
+    gdv.setUint16(12, 0, false); // instructionLength
+    // flags: 4 頂点すべて on-curve (0x01) + 2 バイト符号付き delta
+    glyf[14] = 1;
+    glyf[15] = 1;
+    glyf[16] = 1;
+    glyf[17] = 1;
+    // dx: 0, 500, 0, -500
+    gdv.setInt16(18, 0, false);
+    gdv.setInt16(20, 500, false);
+    gdv.setInt16(22, 0, false);
+    gdv.setInt16(24, -500, false);
+    // dy: -200, 0, 1000, 0
+    gdv.setInt16(26, -200, false);
+    gdv.setInt16(28, 0, false);
+    gdv.setInt16(30, 1000, false);
+    gdv.setInt16(32, 0, false);
+
+    const loca = new Uint8Array(4);
+    writeU16(loca, 0, 0);
+    writeU16(loca, 2, 17); // 34 bytes / 2
+
+    const head = new Uint8Array(54);
+    writeU32(head, 0, 0x00010000);
+    writeU32(head, 4, 0x00010000);
+    writeU32(head, 12, 0x5f0f3cf5); // magicNumber
+    writeU16(head, 18, 1000); // unitsPerEm
+    writeI16(head, 36, 0); // xMin
+    writeI16(head, 38, -200); // yMin
+    writeI16(head, 40, 500); // xMax
+    writeI16(head, 42, 800); // yMax
+    writeU16(head, 46, 8); // lowestRecPPEM
+    writeI16(head, 48, 2); // fontDirectionHint
+
+    const hhea = new Uint8Array(36);
+    writeU32(hhea, 0, 0x00010000);
+    writeI16(hhea, 4, 800); // Ascender
+    writeI16(hhea, 6, -200); // Descender
+    writeU16(hhea, 10, 1000); // advanceWidthMax
+    writeI16(hhea, 18, 1); // caretSlopeRise
+    writeU16(hhea, 34, 1); // numberOfHMetrics
+
+    const maxp = new Uint8Array(32);
+    writeU32(maxp, 0, 0x00010000);
+    writeU16(maxp, 4, 1); // numGlyphs
+    writeU16(maxp, 6, 4); // maxPoints
+    writeU16(maxp, 8, 1); // maxContours
+    writeU16(maxp, 16, 1); // maxZones
+
+    const hmtx = new Uint8Array(4);
+    writeU16(hmtx, 0, 1000);
+    writeI16(hmtx, 2, 0);
+
+    const tables = [
+      ["glyf", glyf, 34],
+      ["head", head, 54],
+      ["hhea", hhea, 36],
+      ["hmtx", hmtx, 4],
+      ["loca", loca, 4],
+      ["maxp", maxp, 32],
+    ];
+    const numTables = tables.length;
+    const headerSize = 12 + numTables * 16;
+    const totalBody = tables.reduce((s, [, b]) => s + b.length, 0);
+    const out = new Uint8Array(headerSize + totalBody);
+
+    writeU32(out, 0, 0x00010000);
+    writeU16(out, 4, numTables);
+    writeU16(out, 6, 64); // searchRange
+    writeU16(out, 8, 2); // entrySelector
+    writeU16(out, 10, numTables * 16 - 64); // rangeShift
+
+    let dirOff = 12;
+    let bodyOff = headerSize;
+    for (const [tag, padded, rawLen] of tables) {
+      let cs = 0;
+      for (let i = 0; i < padded.length; i += 4) {
+        const w = ((padded[i] << 24) | (padded[i + 1] << 16) | (padded[i + 2] << 8) |
+          padded[i + 3]) >>> 0;
+        cs = (cs + w) >>> 0;
+      }
+      for (let k = 0; k < 4; k++) out[dirOff + k] = tag.charCodeAt(k);
+      writeU32(out, dirOff + 4, cs);
+      writeU32(out, dirOff + 8, bodyOff);
+      writeU32(out, dirOff + 12, rawLen);
+      out.set(padded, bodyOff);
+      dirOff += 16;
+      bodyOff += padded.length;
+    }
+    return out;
+  }
+
+  function formatHex4(n) {
+    return n.toString(16).toUpperCase().padStart(4, "0");
+  }
+
+  function encodeUnicodeHex(ch) {
+    const cp = ch.codePointAt(0);
+    if (cp == null) return "0020";
+    if (cp <= 0xffff) return formatHex4(cp);
+    const hi = 0xd800 + ((cp - 0x10000) >> 10);
+    const lo = 0xdc00 + ((cp - 0x10000) & 0x3ff);
+    return `${formatHex4(hi)}${formatHex4(lo)}`;
+  }
+
+  function buildToUnicodeCMap(cidEntries) {
+    const lines = [
+      "/CIDInit /ProcSet findresource begin",
+      "12 dict begin",
+      "begincmap",
+      "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def",
+      "/CMapName /Adobe-Identity-UCS def",
+      "/CMapType 2 def",
+      "1 begincodespacerange",
+      "<0001> <FFFF>",
+      "endcodespacerange",
+    ];
+    for (let i = 0; i < cidEntries.length; i += 100) {
+      const chunk = cidEntries.slice(i, i + 100);
+      lines.push(`${chunk.length} beginbfchar`);
+      for (const entry of chunk) {
+        lines.push(`<${formatHex4(entry.cid)}> <${encodeUnicodeHex(entry.ch)}>`);
+      }
+      lines.push("endbfchar");
+    }
+    lines.push("endcmap", "CMapName currentdict /CMap defineresource pop", "end", "end", "");
+    return lines.join("\n");
+  }
+
+  function buildFontRegistry(pages) {
+    const keyToEntry = new Map();
+    const entries = [];
+
+    for (const page of pages) {
+      for (const line of page.textLines || []) {
+        for (const run of line.runs || []) {
+          const fs = Math.max(1, Number(run.fontSize) || 20);
+          for (const ce of run.chars || []) {
+            const key = `${run.isMono ? 1 : 0}\0${ce.ch}`;
+            if (!keyToEntry.has(key) && entries.length < 65000) {
+              const cid = entries.length + 1;
+              const unitWidth = Math.max(
+                0,
+                Math.min(2000, Math.round((Number(ce.width || 0) / fs) * 1000)),
+              );
+              const entry = { cid, ch: ce.ch, unitWidth };
+              keyToEntry.set(key, entry);
+              entries.push(entry);
+            }
+          }
+        }
+      }
+    }
+    return { keyToEntry, entries };
+  }
+
+  function buildPageTextStream(page, wPt, hPt, keyToEntry) {
+    const textLines = page.textLines || [];
+    if (textLines.length === 0 || keyToEntry.size === 0) return "";
+
+    const sceneW = page.sceneWidth || page.pixelWidth || wPt;
+    const sceneH = page.sceneHeight || page.pixelHeight || hPt;
+    const scaleX = wPt / sceneW;
+    const scaleY = hPt / sceneH;
+    const fmt = (n) => Number(n).toFixed(2).replace(/\.00$/, "");
+
+    const ops = ["BT", "3 Tr"];
+    let activeFs = -1;
+
+    for (const line of textLines) {
+      const runs = (line.runs || []).filter((r) => r.chars?.length > 0);
+      if (runs.length === 0) continue;
+
+      const lineX = (Number(line.x) || 0) * scaleX;
+      const lineY = hPt - (Number(line.y) || 0) * scaleY;
+      ops.push(`1 0 0 1 ${fmt(lineX)} ${fmt(lineY)} Tm`);
+
+      let pdfCursorX = Number(line.x) || 0;
+      let actualCursorX = pdfCursorX;
+
+      for (const run of runs) {
+        const fs = Math.max(1, Number(run.fontSize) || 20);
+        const pdfFs = fs * scaleY;
+        if (Math.abs(pdfFs - activeFs) > 0.01) {
+          ops.push(`/F0 ${fmt(pdfFs)} Tf`);
+          activeFs = pdfFs;
+        }
+
+        const tjParts = [];
+        let hexBuf = "";
+        const flushHex = () => {
+          if (hexBuf) {
+            tjParts.push(`<${hexBuf}>`);
+            hexBuf = "";
+          }
+        };
+
+        for (const ce of run.chars) {
+          const entry = keyToEntry.get(`${run.isMono ? 1 : 0}\0${ce.ch}`);
+          if (!entry) continue;
+          hexBuf += formatHex4(entry.cid);
+
+          const advScene = (entry.unitWidth / 1000) * fs;
+          const targetX = actualCursorX + (Number(ce.width) || 0);
+          const driftThousandths = Math.round(((pdfCursorX + advScene - targetX) / fs) * 1000);
+
+          if (Math.abs(driftThousandths) >= 2) {
+            flushHex();
+            tjParts.push(String(driftThousandths));
+            pdfCursorX += advScene - (driftThousandths / 1000) * fs;
+          } else {
+            pdfCursorX += advScene;
+          }
+          actualCursorX = targetX;
+        }
+        flushHex();
+        if (tjParts.length > 0) {
+          ops.push(`[${tjParts.join("")}] TJ`);
+        }
+      }
+    }
+
+    ops.push("ET");
+    return `${ops.join("\n")}\n`;
+  }
+
+  /**
+   * 複数ページの JPEG 画像と透明テキスト層を標準 PDF 1.4 ドキュメントに組み立てるクラス
    */
   class PdfBuilder {
     /**
@@ -229,7 +484,10 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
      *   pixelWidth: number,
      *   pixelHeight: number,
      *   pageWidthPt?: number,
-     *   pageHeightPt?: number
+     *   pageHeightPt?: number,
+     *   sceneWidth?: number,
+     *   sceneHeight?: number,
+     *   textLines?: Array<object>
      * }>} pages
      * @returns {Uint8Array}
      */
@@ -255,13 +513,18 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
         pushAscii(`${objId} 0 obj\n`);
       };
 
+      const { keyToEntry, entries } = buildFontRegistry(pages);
+      const hasTextLayer = entries.length > 0;
+
       pushAscii("%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
 
       // 1: Catalog, 2: Pages
-      const pageObjIds = [];
       const objectsPerPage = 3; // Page + Content + Image
+      const firstPageId = 3;
+      const fontBaseId = firstPageId + pages.length * objectsPerPage;
+      const pageObjIds = [];
       for (let i = 0; i < pages.length; i++) {
-        pageObjIds.push(3 + i * objectsPerPage);
+        pageObjIds.push(firstPageId + i * objectsPerPage);
       }
 
       startObj(1);
@@ -271,23 +534,30 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
       const kids = pageObjIds.map((id) => `${id} 0 R`).join(" ");
       pushAscii(`<< /Type /Pages /Kids [${kids}] /Count ${pages.length} >>\nendobj\n`);
 
+      const fontResource = hasTextLayer ? ` /Font << /F0 ${fontBaseId} 0 R >>` : "";
+
       for (let i = 0; i < pages.length; i++) {
         const page = pages[i];
         const pageId = pageObjIds[i];
         const contentId = pageId + 1;
         const imageId = pageId + 2;
 
-        const wPt = PdfBuilder.#formatNum(page.pageWidthPt || page.pixelWidth * 0.5);
-        const hPt = PdfBuilder.#formatNum(page.pageHeightPt || page.pixelHeight * 0.5);
+        const wPtNum = page.pageWidthPt || page.pixelWidth * 0.5;
+        const hPtNum = page.pageHeightPt || page.pixelHeight * 0.5;
+        const wPt = PdfBuilder.#formatNum(wPtNum);
+        const hPt = PdfBuilder.#formatNum(hPtNum);
 
         startObj(pageId);
         pushAscii(
           `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${wPt} ${hPt}] ` +
-            `/Resources << /XObject << /Im0 ${imageId} 0 R >> >> ` +
+            `/Resources << /XObject << /Im0 ${imageId} 0 R >>${fontResource} >> ` +
             `/Contents ${contentId} 0 R >>\nendobj\n`,
         );
 
-        const contentStream = `q\n${wPt} 0 0 ${hPt} 0 0 cm\n/Im0 Do\nQ\n`;
+        const textStream = hasTextLayer
+          ? buildPageTextStream(page, wPtNum, hPtNum, keyToEntry)
+          : "";
+        const contentStream = `q\n${wPt} 0 0 ${hPt} 0 0 cm\n/Im0 Do\nQ\n${textStream}`;
         startObj(contentId);
         pushAscii(
           `<< /Length ${contentStream.length} >>\nstream\n${contentStream}endstream\nendobj\n`,
@@ -303,8 +573,59 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
         pushAscii("\nendstream\nendobj\n");
       }
 
+      let nextObjId = fontBaseId;
+      if (hasTextLayer) {
+        const type0Id = nextObjId++;
+        const cidFontId = nextObjId++;
+        const descriptorId = nextObjId++;
+        const toUnicodeId = nextObjId++;
+        const fontFileId = nextObjId++;
+        const cidToGidId = nextObjId++;
+
+        const widthsStr = entries.map((e) => e.unitWidth).join(" ");
+        const cmapStr = buildToUnicodeCMap(entries);
+        const ttfBytes = buildMinimalTrueTypeFont();
+        const cidToGidBytes = new Uint8Array((entries.length + 1) * 2);
+
+        startObj(type0Id);
+        pushAscii(
+          `<< /Type /Font /Subtype /Type0 /BaseFont /Key2PdfHidden /Encoding /Identity-H ` +
+            `/DescendantFonts [${cidFontId} 0 R] /ToUnicode ${toUnicodeId} 0 R >>\nendobj\n`,
+        );
+
+        startObj(cidFontId);
+        pushAscii(
+          `<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Key2PdfHidden ` +
+            `/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> ` +
+            `/FontDescriptor ${descriptorId} 0 R /CIDToGIDMap ${cidToGidId} 0 R ` +
+            `/DW 1000 /W [1 [${widthsStr}]] >>\nendobj\n`,
+        );
+
+        startObj(descriptorId);
+        pushAscii(
+          `<< /Type /FontDescriptor /FontName /Key2PdfHidden /Flags 4 ` +
+            `/FontBBox [0 -200 500 800] /ItalicAngle 0 /Ascent 800 /Descent -200 ` +
+            `/CapHeight 700 /StemV 80 /FontFile2 ${fontFileId} 0 R >>\nendobj\n`,
+        );
+
+        startObj(toUnicodeId);
+        pushAscii(`<< /Length ${cmapStr.length} >>\nstream\n${cmapStr}endstream\nendobj\n`);
+
+        startObj(fontFileId);
+        pushAscii(
+          `<< /Length ${ttfBytes.length} /Length1 ${ttfBytes.length} >>\nstream\n`,
+        );
+        pushBytes(ttfBytes);
+        pushAscii("\nendstream\nendobj\n");
+
+        startObj(cidToGidId);
+        pushAscii(`<< /Length ${cidToGidBytes.length} >>\nstream\n`);
+        pushBytes(cidToGidBytes);
+        pushAscii("\nendstream\nendobj\n");
+      }
+
       const xrefOffset = totalLength;
-      const objCount = 2 + pages.length * objectsPerPage + 1;
+      const objCount = nextObjId;
       pushAscii(`xref\n0 ${objCount}\n`);
       pushAscii("0000000000 65535 f \n");
       for (let id = 1; id < objCount; id++) {
@@ -330,10 +651,8 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
   }
 
   root.PdfBuilder = PdfBuilder;
-  if (globalThis.Key2Pdf) {
-    globalThis.Key2Pdf.PdfBuilder = PdfBuilder;
-  } else {
-    globalThis.Key2Pdf = { PdfBuilder };
+  if (globalThis.ManabaExt) {
+    globalThis.ManabaExt.PdfBuilder = PdfBuilder;
   }
 })();
 
@@ -665,10 +984,12 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
 
       if (slice === "\n") {
         const pStyle = currentParaStyle ||
-          resolveCharParaStyle(un, findStyleIdAt(paraEntries, start) || baseParaId);
+          resolveCharParaStyle(un, findParaStyleIdAt(paraEntries, start) || baseParaId);
         paragraphs.push({
           align: pStyle.align || baseStyle.align || "left",
           lineHeight: pStyle.lineHeight || baseStyle.lineHeight || 1.2,
+          spaceBefore: Number(pStyle.spaceBefore || 0),
+          spaceAfter: Number(pStyle.spaceAfter || 0),
           runs: currentRuns,
         });
         currentRuns = [];
@@ -676,7 +997,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
         continue;
       }
 
-      const pId = findStyleIdAt(paraEntries, start) || baseParaId;
+      const pId = findParaStyleIdAt(paraEntries, start) || baseParaId;
       const cId = findStyleIdAt(charEntries, start);
       const pResolved = resolveCharParaStyle(un, pId);
       const cResolved = cId ? resolveCharParaStyle(un, cId) : {};
@@ -709,6 +1030,8 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
       paragraphs.push({
         align: pStyle.align || baseStyle.align || "left",
         lineHeight: pStyle.lineHeight || baseStyle.lineHeight || 1.2,
+        spaceBefore: Number(pStyle.spaceBefore || 0),
+        spaceAfter: Number(pStyle.spaceAfter || 0),
         runs: currentRuns,
       });
     }
@@ -739,6 +1062,19 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
       if (entry.index <= charIndex) {
         // object 未設定エントリは「文字ラン修飾をデフォルトに戻す」境界を表すため undefined のまま上書きする
         found = entry.id;
+      } else {
+        break;
+      }
+    }
+    return found;
+  }
+
+  function findParaStyleIdAt(sortedEntries, charIndex) {
+    let found;
+    for (const entry of sortedEntries) {
+      if (entry.index <= charIndex) {
+        // 段落テーブルで object 未設定のエントリは直前の段落スタイルを引き継ぐ
+        if (entry.id !== undefined) found = entry.id;
       } else {
         break;
       }
@@ -1063,7 +1399,9 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
             });
           }
 
-          const isAutoSizedShapeText = Boolean(richText) && geomW === 0 && !hasExplicitZeroLine;
+          const hasExplicitBox = geomW > 0 && geomH > 0;
+          const isAutoSizedShapeText = Boolean(richText) && (geomW === 0 || geomH === 0) &&
+            !hasExplicitZeroLine;
 
           if (hasVisibleShape && !isAutoSizedShapeText) {
             items.push({
@@ -1094,6 +1432,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
               height: resolvedH,
               geomWidth: geomW,
               geomHeight: geomH,
+              hasExplicitBox,
               naturalWidth: natW,
               naturalHeight: natH,
               angle: pos.angleDeg,
@@ -1151,13 +1490,19 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
   const MONO_FONT_STACK =
     '"Menlo", "Monaco", "SFMono-Regular", "Consolas", "Noto Sans Mono CJK JP", monospace';
 
+  function isMonoFont(fontName) {
+    return /menlo|monaco|courier|consolas|mono/i.test(String(fontName || ""));
+  }
+
+  function hasCjkChars(text) {
+    return /[\u3000-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/.test(String(text || ""));
+  }
+
   function buildFont(run) {
     const fontSize = Math.max(10, Number(run?.fontSize) || 22);
     const italic = run?.italic ? "italic " : "";
     const bold = run?.bold ? "700 " : "";
-    const family = /menlo|monaco|courier|consolas|mono/i.test(String(run?.fontName || ""))
-      ? MONO_FONT_STACK
-      : SANS_FONT_STACK;
+    const family = isMonoFont(run?.fontName) ? MONO_FONT_STACK : SANS_FONT_STACK;
     return `${italic}${bold}${fontSize}px ${family}`;
   }
 
@@ -1189,8 +1534,8 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
 
   function drawArrowHead(ctx, tipX, tipY, dirAngleRad, lineEnd, strokeColor, strokeWidth) {
     if (!lineEnd) return;
-    const size = Math.max(14, (Number(strokeWidth) || 3) * 3.2);
-    const halfWidth = size * 0.48;
+    const size = Math.max(13, (Number(strokeWidth) || 3) * 4.2);
+    const halfWidth = size * 0.42;
     ctx.save();
     ctx.translate(tipX, tipY);
     ctx.rotate(dirAngleRad);
@@ -1210,7 +1555,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     ctx.restore();
   }
 
-  function isPointInsideBox(px, py, box, margin = 2) {
+  function isPointInsideBox(px, py, box, margin = 1.5) {
     if (!box) return false;
     return (
       px >= box.x - margin &&
@@ -1220,16 +1565,77 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     );
   }
 
-  function evaluatePolylineOrQuad(points, originX, originY) {
+  function getBoxCenter(box) {
+    return box
+      ? {
+        x: Number(box.x || 0) + Number(box.width || 0) / 2,
+        y: Number(box.y || 0) + Number(box.height || 0) / 2,
+      }
+      : null;
+  }
+
+  function recalibrateMovedHandle(p0Old, p1Old, p2Old, p0New, p2New) {
+    const v1x = p2Old.x - p0Old.x;
+    const v1y = p2Old.y - p0Old.y;
+    const L1 = Math.hypot(v1x, v1y);
+    const v2x = p2New.x - p0New.x;
+    const v2y = p2New.y - p0New.y;
+    const L2 = Math.hypot(v2x, v2y);
+    if (L1 < 1e-3 || L2 < 1e-3) return p1Old;
+
+    const u1x = v1x / L1;
+    const u1y = v1y / L1;
+    const n1x = -u1y;
+    const n1y = u1x;
+    const m1x = (p0Old.x + p2Old.x) / 2;
+    const m1y = (p0Old.y + p2Old.y) / 2;
+    const dx = p1Old.x - m1x;
+    const dy = p1Old.y - m1y;
+    const along = dx * u1x + dy * u1y;
+    const perp = dx * n1x + dy * n1y;
+
+    const u2x = v2x / L2;
+    const u2y = v2y / L2;
+    const n2x = -u2y;
+    const n2y = u2x;
+    const m2x = (p0New.x + p2New.x) / 2;
+    const m2y = (p0New.y + p2New.y) / 2;
+    const scaledAlong = (along / L1) * L2;
+    return {
+      x: m2x + scaledAlong * u2x + perp * n2x,
+      y: m2y + scaledAlong * u2y + perp * n2y,
+    };
+  }
+
+  function evaluatePolylineOrQuad(points, originX, originY, fromBounds = null, toBounds = null) {
     if (points.length === 3) {
-      const p0 = { x: originX + points[0].x, y: originY + points[0].y };
-      const p1 = { x: originX + points[1].x, y: originY + points[1].y };
-      const p2 = { x: originX + points[2].x, y: originY + points[2].y };
+      const p0Old = { x: originX + points[0].x, y: originY + points[0].y };
+      const p1Old = { x: originX + points[1].x, y: originY + points[1].y };
+      const p2Old = { x: originX + points[2].x, y: originY + points[2].y };
+
+      const fromCenter = getBoxCenter(fromBounds);
+      const toCenter = getBoxCenter(toBounds);
+      const p0 = fromCenter && Math.hypot(fromCenter.x - p0Old.x, fromCenter.y - p0Old.y) > 5
+        ? fromCenter
+        : p0Old;
+      const p2 = toCenter && Math.hypot(toCenter.x - p2Old.x, toCenter.y - p2Old.y) > 5
+        ? toCenter
+        : p2Old;
+      const p1 = p0 !== p0Old || p2 !== p2Old
+        ? recalibrateMovedHandle(p0Old, p1Old, p2Old, p0, p2)
+        : p1Old;
+
+      // Keynote の 3 点接続線では中央点 p1 が曲線上の t=0.5 通過点 B(0.5) を表すため、
+      // 二次ベジェ制御点 C = 2*p1 - 0.5*(p0 + p2) へ変換して評価する
+      const ctrl = {
+        x: 2 * p1.x - 0.5 * (p0.x + p2.x),
+        y: 2 * p1.y - 0.5 * (p0.y + p2.y),
+      };
       return (t) => {
         const omt = 1 - t;
         return {
-          x: omt * omt * p0.x + 2 * omt * t * p1.x + t * t * p2.x,
-          y: omt * omt * p0.y + 2 * omt * t * p1.y + t * t * p2.y,
+          x: omt * omt * p0.x + 2 * omt * t * ctrl.x + t * t * p2.x,
+          y: omt * omt * p0.y + 2 * omt * t * ctrl.y + t * t * p2.y,
         };
       };
     }
@@ -1249,14 +1655,14 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     const style = item.shapeStyle || {};
     const strokeWidth = Math.max(1.5, Number(style.strokeWidth) || 3);
     const strokeColor = style.strokeColor || "#000000";
-    const evalPt = evaluatePolylineOrQuad(pts, item.x, item.y);
+    const evalPt = evaluatePolylineOrQuad(pts, item.x, item.y, item.fromBounds, item.toBounds);
 
-    const steps = 160;
+    const steps = 240;
     let startIdx = 0;
     if (item.fromBounds) {
       while (startIdx < steps) {
         const pt = evalPt(startIdx / steps);
-        if (!isPointInsideBox(pt.x, pt.y, item.fromBounds, 2)) break;
+        if (!isPointInsideBox(pt.x, pt.y, item.fromBounds, 1.5)) break;
         startIdx++;
       }
     }
@@ -1264,7 +1670,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     if (item.toBounds) {
       while (endIdx > startIdx) {
         const pt = evalPt(endIdx / steps);
-        if (!isPointInsideBox(pt.x, pt.y, item.toBounds, 2)) break;
+        if (!isPointInsideBox(pt.x, pt.y, item.toBounds, 1.5)) break;
         endIdx--;
       }
     }
@@ -1297,13 +1703,13 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
 
     if (style.tailLineEnd) {
       const p0 = sampled[0];
-      const pNext = sampled[Math.min(3, sampled.length - 1)];
+      const pNext = sampled[Math.min(5, sampled.length - 1)];
       const angle = Math.atan2(p0.y - pNext.y, p0.x - pNext.x);
       drawArrowHead(ctx, p0.x, p0.y, angle, style.tailLineEnd, strokeColor, strokeWidth);
     }
     if (style.headLineEnd) {
       const pEnd = sampled[sampled.length - 1];
-      const pPrev = sampled[Math.max(0, sampled.length - 4)];
+      const pPrev = sampled[Math.max(0, sampled.length - 6)];
       const angle = Math.atan2(pEnd.y - pPrev.y, pEnd.x - pPrev.x);
       drawArrowHead(ctx, pEnd.x, pEnd.y, angle, style.headLineEnd, strokeColor, strokeWidth);
     }
@@ -1394,7 +1800,37 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     ctx.restore();
   }
 
-  function drawTableItem(ctx, table) {
+  function measureFontAscent(ctx, font, fontSize) {
+    ctx.font = font;
+    const m = ctx.measureText("あMg");
+    if (Number.isFinite(m?.fontBoundingBoxAscent) && m.fontBoundingBoxAscent > 0) {
+      return m.fontBoundingBoxAscent;
+    }
+    if (Number.isFinite(m?.actualBoundingBoxAscent) && m.actualBoundingBoxAscent > 0) {
+      return m.actualBoundingBoxAscent;
+    }
+    return fontSize * 0.85;
+  }
+
+  function collectCharEntries(ctx, font, text, totalWidth, charCache) {
+    const chars = Array.from(String(text || ""));
+    if (chars.length === 0) return [];
+    ctx.font = font;
+    const rawWidths = chars.map((ch) => {
+      const key = `${font}\0${ch}`;
+      let w = charCache.get(key);
+      if (w === undefined) {
+        w = Number(ctx.measureText(ch).width) || 0;
+        charCache.set(key, w);
+      }
+      return w;
+    });
+    const rawSum = rawWidths.reduce((s, w) => s + w, 0);
+    const scale = rawSum > 0 && totalWidth > 0 ? totalWidth / rawSum : 1;
+    return chars.map((ch, idx) => ({ ch, width: rawWidths[idx] * scale }));
+  }
+
+  function drawTableItem(ctx, table, textLines = null, charCache = new Map()) {
     const rows = table.rows || [];
     if (rows.length === 0) return;
 
@@ -1431,10 +1867,30 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
           typeof rawCell === "object" && rawCell !== null ? rawCell.text || "" : rawCell || "",
         ).replace(/\uFFFC/g, "").trim();
         if (cellText) {
+          const cellFont = `${isHeader ? "600 " : ""}${fontSize}px ${SANS_FONT_STACK}`;
           ctx.fillStyle = "#0f172a";
-          ctx.font = `${isHeader ? "600 " : ""}${fontSize}px ${SANS_FONT_STACK}`;
+          ctx.font = cellFont;
           ctx.textAlign = "center";
-          ctx.fillText(cellText, curX + cw / 2, curY + rh / 2, Math.max(8, cw - 16));
+          const maxCellW = Math.max(8, cw - 16);
+          ctx.fillText(cellText, curX + cw / 2, curY + rh / 2, maxCellW);
+          if (textLines) {
+            const measuredW = Number(ctx.measureText(cellText).width) || 0;
+            const drawnW = Math.min(measuredW, maxCellW);
+            const cellX = curX + (cw - drawnW) / 2;
+            const baselineY = curY + rh / 2 + fontSize * 0.35;
+            textLines.push({
+              x: cellX,
+              y: baselineY,
+              fontSize,
+              runs: [{
+                text: cellText,
+                fontSize,
+                isMono: false,
+                width: drawnW,
+                chars: collectCharEntries(ctx, cellFont, cellText, drawnW, charCache),
+              }],
+            });
+          }
         }
         curX += cw;
       }
@@ -1514,7 +1970,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     return total;
   }
 
-  function drawRichTextItem(ctx, block, sceneW, _sceneH) {
+  function drawRichTextItem(ctx, block, sceneW, _sceneH, textLines = null, charCache = new Map()) {
     const pad = block.padding || { top: 4, right: 4, bottom: 4, left: 4 };
     const align = block.align || "left";
     const paragraphs = block.paragraphs?.length ? block.paragraphs : [{
@@ -1575,17 +2031,18 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
           })),
         }
         : para;
-      const hasMono = (scaledPara.runs || []).some((r) =>
-        /menlo|monaco|courier|consolas|mono/i.test(String(r?.fontName || ""))
-      );
+      const hasMono = (scaledPara.runs || []).some((r) => isMonoFont(r?.fontName));
       const rawLh = Number.isFinite(para.lineHeight) && para.lineHeight >= 1.0
         ? para.lineHeight
         : 1.25;
-      // 等幅フォント (Menlo等) は Keynote/CoreText の行メトリクス比 (~1.18) を掛けて再現する
-      const lhMult = hasMono ? rawLh * 1.18 : rawLh;
       const lines = wrapStyledParagraph(ctx, scaledPara, wrapWidth);
       for (const line of lines) {
-        const lineHeightPx = line.maxFontSize * lhMult;
+        const lineText = (line.runs || []).map((r) => r.text || "").join("");
+        // CoreText 実測メトリクス:
+        // Menlo 等幅は ASCII 行 (~1.164) と和文混在フォールバック行 (~1.64) で行送りが異なる
+        // Hiragino Sans 等プロポーショナル和文は ~1.28 倍の行送りを持つ
+        const metricFactor = hasMono ? (hasCjkChars(lineText) ? 1.64 : 1.164) : 1.28;
+        const lineHeightPx = line.maxFontSize * rawLh * metricFactor;
         wrappedLines.push({
           ...line,
           align: para.align || align,
@@ -1596,29 +2053,11 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
 
     if (wrappedLines.length === 0) return;
 
-    // CoreText メトリクス由来の Keynote naturalHeight に合わせて行送りピッチを補正する
     const lastLineFs = wrappedLines[wrappedLines.length - 1]?.maxFontSize || 24;
-    const rawBodyPitchSum = wrappedLines.slice(0, -1).reduce((s, l) => s + l.lineHeightPx, 0);
-    const availableNatH = Number(block.naturalHeight) > 0
-      ? Math.max(0, Number(block.naturalHeight) - pad.top - pad.bottom)
-      : 0;
-    if (
-      wrappedLines.length > 1 &&
-      rawBodyPitchSum > 0 &&
-      availableNatH > (rawBodyPitchSum + lastLineFs) * 1.02 &&
-      availableNatH <= (rawBodyPitchSum + lastLineFs) * 1.35
-    ) {
-      const yScale = (availableNatH - lastLineFs) / rawBodyPitchSum;
-      for (let i = 0; i < wrappedLines.length - 1; i++) {
-        wrappedLines[i].lineHeightPx *= yScale;
-      }
-    }
-
-    const totalTextHeight = wrappedLines.reduce((sum, l) => sum + l.lineHeightPx, 0);
+    const visualTextHeight = wrappedLines.slice(0, -1).reduce((s, l) => s + l.lineHeightPx, 0) +
+      lastLineFs * 1.22;
     const maxLineW = Math.max(0, ...wrappedLines.map((l) => l.width));
-    const effectiveW = isAutoWidthBox
-      ? Math.max(Number(block.naturalWidth) || 0, maxLineW + pad.left + pad.right)
-      : rawW;
+    const effectiveW = isAutoWidthBox ? maxLineW + pad.left + pad.right : rawW;
     const effectiveLeft = isAutoWidthBox && align === "center"
       ? block.x - effectiveW / 2
       : isAutoWidthBox && align === "right"
@@ -1630,17 +2069,17 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     let startY = boxTop + pad.top;
     if (block.hasExplicitBox) {
       if (block.verticalAlign === "middle") {
-        startY = boxTop + Math.max(pad.top, (rawH - totalTextHeight) / 2);
+        startY = boxTop + Math.max(pad.top, (rawH - visualTextHeight) / 2);
       } else if (block.verticalAlign === "bottom") {
-        startY = boxTop + Math.max(pad.top, rawH - pad.bottom - totalTextHeight);
+        startY = boxTop + Math.max(pad.top, rawH - pad.bottom - visualTextHeight);
       }
     } else if (block.geomHeight === 0 && Number(block.naturalHeight) === 0) {
-      if (block.verticalAlign === "middle") startY = block.y - totalTextHeight / 2;
-      else if (block.verticalAlign === "bottom") startY = block.y - totalTextHeight;
+      if (block.verticalAlign === "middle") startY = block.y - visualTextHeight / 2;
+      else if (block.verticalAlign === "bottom") startY = block.y - visualTextHeight;
     } else if (block.verticalAlign === "middle") {
-      startY = block.y - totalTextHeight / 2;
+      startY = block.y - visualTextHeight / 2;
     } else if (block.verticalAlign === "bottom") {
-      startY = block.y - totalTextHeight + pad.top;
+      startY = block.y - visualTextHeight + pad.top;
     }
 
     ctx.save();
@@ -1650,21 +2089,21 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
       ctx.clip();
     }
 
-    // 自動幅テキストボックス自体の背景塗り/枠線 (薄紫・薄緑ラベル等) を文字実幅に合わせて描画
+    // 自動幅/自動高さテキストボックス自体の背景塗り/枠線 (薄紫・薄緑ラベル等) を文字実寸に合わせて描画
     if (block.boxShapeStyle) {
       const bs = block.boxShapeStyle;
-      const boxH = Math.max(
-        Number(block.naturalHeight) || 0,
-        totalTextHeight + pad.top + pad.bottom,
-      );
+      const boxW = isAutoWidthBox ? effectiveW : rawW;
+      const boxH = Number(block.geomHeight) === 0
+        ? visualTextHeight + pad.top + pad.bottom
+        : Math.max(Number(block.naturalHeight) || 0, visualTextHeight + pad.top + pad.bottom);
       if (bs.fillColor) {
         ctx.fillStyle = bs.fillColor;
-        ctx.fillRect(effectiveLeft, startY - pad.top, effectiveW, boxH);
+        ctx.fillRect(effectiveLeft, startY - pad.top, boxW, boxH);
       }
       if (Number(bs.strokeWidth) > 0 && bs.strokeColor) {
         ctx.strokeStyle = bs.strokeColor;
         ctx.lineWidth = Number(bs.strokeWidth);
-        ctx.strokeRect(effectiveLeft, startY - pad.top, effectiveW, boxH);
+        ctx.strokeRect(effectiveLeft, startY - pad.top, boxW, boxH);
       }
     }
 
@@ -1682,6 +2121,10 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
         curX = effectiveLeft + pad.left + contentW - line.width;
       }
 
+      const lineStartX = curX;
+      const pdfRuns = [];
+      let lineAscent = 0;
+
       for (const run of line.runs) {
         if (!run.text) continue;
         if (run.backgroundColor) {
@@ -1694,6 +2137,17 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
         ctx.fillText(run.text, curX, curY);
 
         const fs = Math.max(10, Number(run.fontSize) || 20);
+        if (textLines && run.text.length > 0) {
+          lineAscent = Math.max(lineAscent, measureFontAscent(ctx, run.font, fs));
+          pdfRuns.push({
+            text: run.text,
+            fontSize: fs,
+            isMono: isMonoFont(run.fontName),
+            width: run.width,
+            chars: collectCharEntries(ctx, run.font, run.text, run.width, charCache),
+          });
+        }
+
         if (run.underline) {
           ctx.strokeStyle = fillColor;
           ctx.lineWidth = Math.max(1, fs * 0.06);
@@ -1711,6 +2165,15 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
           ctx.stroke();
         }
         curX += run.width;
+      }
+
+      if (textLines && pdfRuns.some((r) => r.text.trim().length > 0)) {
+        textLines.push({
+          x: lineStartX,
+          y: curY + (lineAscent || line.maxFontSize * 0.85),
+          fontSize: pdfRuns[0].fontSize,
+          runs: pdfRuns,
+        });
       }
       curY += line.lineHeightPx;
     }
@@ -1815,7 +2278,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
 
           ctx.save();
           ctx.scale(scale, scale);
-          await CanvasRenderer.#drawScene(ctx, scene, sceneW, sceneH, zipReader);
+          const textLines = await CanvasRenderer.#drawScene(ctx, scene, sceneW, sceneH, zipReader);
           ctx.restore();
 
           const jpegBytes = await CanvasRenderer.#encodeJpeg(canvas, jpegQuality);
@@ -1827,6 +2290,9 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
               pixelHeight,
               pageWidthPt: sceneW * 0.5,
               pageHeightPt: sceneH * 0.5,
+              sceneWidth: sceneW,
+              sceneHeight: sceneH,
+              textLines,
             },
           };
         } catch (err) {
@@ -1846,6 +2312,8 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
       ctx.fillStyle = "#ffffff";
       ctx.fillRect(0, 0, sceneW, sceneH);
 
+      const textLines = [];
+      const charCache = new Map();
       const items = [...(scene.items || [])].sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0));
       for (const item of items) {
         try {
@@ -1854,18 +2322,19 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
           } else if (item.kind === "chart") {
             CanvasRenderer.#drawChart(ctx, item);
           } else if (item.kind === "table") {
-            drawTableItem(ctx, item);
+            drawTableItem(ctx, item, textLines, charCache);
           } else if (item.kind === "connection") {
             drawConnectionItem(ctx, item);
           } else if (item.kind === "shape") {
             drawShapeItem(ctx, item);
           } else if (item.kind === "text") {
-            drawRichTextItem(ctx, item, sceneW, sceneH);
+            drawRichTextItem(ctx, item, sceneW, sceneH, textLines, charCache);
           }
         } catch {
           // 個別要素のエラーでページ全体の描画を中断しない
         }
       }
+      return textLines;
     }
 
     static async #drawImage(ctx, obj, zipReader) {
