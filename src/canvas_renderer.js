@@ -50,8 +50,8 @@
   function resolveFontWeight(run) {
     if (run?.bold) return "700";
     const fn = String(run?.fontName || "");
-    if (/(?:bold|heavy|black|extrab|ultrab|-w[6-9]\b)/i.test(fn)) return "700";
-    if (/(?:semibold|demibold|-w5\b)/i.test(fn)) return "600";
+    if (/(?:bold|heavy|black|extrab|ultrab|-w[7-9]\b)/i.test(fn)) return "700";
+    if (/(?:semibold|demibold|-w[56]\b)/i.test(fn)) return "600";
     if (/(?:medium|-w4\b)/i.test(fn)) return "500";
     if (/(?:light|thin|ultralight|-w[12]\b)/i.test(fn)) return "300";
     return "";
@@ -386,26 +386,48 @@
     ctx.restore();
   }
 
-  function measureFontMetrics(ctx, font, fontSize) {
+  function measureFontMetrics(ctx, font, fontSize, hasCjk = true) {
     const prevBaseline = ctx.textBaseline;
+    const sample = hasCjk ? "あMg" : "Mg";
     ctx.font = font;
+
+    ctx.textBaseline = "top";
+    const mTop = ctx.measureText(sample);
+
     ctx.textBaseline = "alphabetic";
-    const m = ctx.measureText("あMg");
+    const mAlpha = ctx.measureText(sample);
     ctx.textBaseline = prevBaseline;
-    const ascent = Number.isFinite(m?.fontBoundingBoxAscent) && m.fontBoundingBoxAscent > 0
-      ? m.fontBoundingBoxAscent
-      : Number.isFinite(m?.actualBoundingBoxAscent) && m.actualBoundingBoxAscent > 0
-      ? m.actualBoundingBoxAscent
-      : fontSize * 0.85;
-    const descent = Number.isFinite(m?.fontBoundingBoxDescent) && m.fontBoundingBoxDescent >= 0
-      ? m.fontBoundingBoxDescent
-      : Number.isFinite(m?.actualBoundingBoxDescent) && m.actualBoundingBoxDescent >= 0
-      ? m.actualBoundingBoxDescent
-      : fontSize * 0.15;
+
+    const topToAlpha = Number.isFinite(mTop?.alphabeticBaseline) && mTop.alphabeticBaseline < 0
+      ? -mTop.alphabeticBaseline
+      : null;
+    const rawAscent = topToAlpha ?? (
+      Number.isFinite(mAlpha?.fontBoundingBoxAscent) && mAlpha.fontBoundingBoxAscent > 0
+        ? Math.min(mAlpha.fontBoundingBoxAscent, fontSize * 0.9)
+        : Number.isFinite(mAlpha?.actualBoundingBoxAscent) && mAlpha.actualBoundingBoxAscent > 0
+        ? mAlpha.actualBoundingBoxAscent
+        : fontSize * 0.85
+    );
+    const ascent = Math.max(fontSize * 0.7, Math.min(fontSize * 0.92, rawAscent));
+    const descent =
+      Number.isFinite(mAlpha?.fontBoundingBoxDescent) && mAlpha.fontBoundingBoxDescent >= 0
+        ? Math.min(mAlpha.fontBoundingBoxDescent, fontSize * 0.3)
+        : Number.isFinite(mAlpha?.actualBoundingBoxDescent) && mAlpha.actualBoundingBoxDescent >= 0
+        ? mAlpha.actualBoundingBoxDescent
+        : fontSize * 0.15;
+
+    const actAsc = Number.isFinite(mAlpha?.actualBoundingBoxAscent) &&
+        mAlpha.actualBoundingBoxAscent > 0
+      ? mAlpha.actualBoundingBoxAscent
+      : ascent;
+    const actDesc = Number.isFinite(mAlpha?.actualBoundingBoxDescent) &&
+        mAlpha.actualBoundingBoxDescent >= 0
+      ? mAlpha.actualBoundingBoxDescent
+      : descent;
     return {
       ascent,
       descent,
-      emRatio: fontSize > 0 ? (ascent + descent) / fontSize : 1.16,
+      actualRatio: fontSize > 0 ? (actAsc + actDesc) / fontSize : 1.0,
     };
   }
 
@@ -637,14 +659,15 @@
       for (const line of lines) {
         const lineText = (line.runs || []).map((r) => r.text || "").join("");
         const primaryFont = line.runs?.[0]?.font || buildFont({ fontSize: line.maxFontSize });
-        const metrics = measureFontMetrics(ctx, primaryFont, line.maxFontSize);
-        // 実測 em 比を下限にしつつ、macOS CoreText と同等の行送り（等幅和文 ~1.64 / 和文 ~1.28 / 欧文 ~1.16）を保証
         const hasCjk = hasCjkChars(lineText);
-        const minMetricFactor = hasMono ? (hasCjk ? 1.64 : 1.164) : (hasCjk ? 1.28 : 1.16);
-        const metricFactor = Math.max(metrics.emRatio, minMetricFactor);
+        const metrics = measureFontMetrics(ctx, primaryFont, line.maxFontSize, hasCjk);
+        // 実測グリフ高さ比を下限にしつつ、CoreText 実測メトリクス（等幅和文 ~1.60 / 等幅欧文 ~1.164 / 和文 ~1.28 / 欧文 ~1.16）を再現
+        const minMetricFactor = hasMono ? (hasCjk ? 1.6 : 1.164) : (hasCjk ? 1.28 : 1.16);
+        const metricFactor = Math.max(metrics.actualRatio, minMetricFactor);
         const lineHeightPx = line.maxFontSize * rawLh * metricFactor;
         wrappedLines.push({
           ...line,
+          hasCjk,
           align: para.align || align,
           lineHeightPx,
         });
@@ -728,7 +751,7 @@
       for (const run of line.runs) {
         if (!run.text) continue;
         const fs = Math.max(10, Number(run.fontSize) || 20);
-        const m = measureFontMetrics(ctx, run.font, fs);
+        const m = measureFontMetrics(ctx, run.font, fs, line.hasCjk);
         lineAscent = Math.max(lineAscent, m.ascent);
         lineDescent = Math.max(lineDescent, m.descent);
       }

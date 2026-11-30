@@ -557,7 +557,7 @@ Deno.test("CanvasRenderer: 明朝・太字ゴシック・欧文フォントの�
     const boldOp = ops.find((o) => o.type === "fillText" && o.text === "太字ゴシック");
     const helvOp = ops.find((o) => o.type === "fillText" && o.text === "Helvetica Body");
     assert.ok(minchoOp?.font.includes("Hiragino Mincho ProN") && minchoOp.font.includes("serif"));
-    assert.ok(boldOp?.font.startsWith("700 ") && boldOp.font.includes("Hiragino Kaku Gothic ProN"));
+    assert.ok(boldOp?.font.startsWith("600 ") && boldOp.font.includes("Hiragino Kaku Gothic ProN"));
     assert.ok(helvOp?.font.startsWith("300 ") && helvOp.font.includes("Helvetica Neue"));
   } finally {
     globalThis.OffscreenCanvas = originalOffscreen;
