@@ -24,14 +24,14 @@
    * @returns {Uint8Array}
    */
   function buildMinimalTrueTypeFont() {
-    // 1 グリフ (GID 0: [0, -200]..[500, 800]) を持つ最小 SFNT
+    // 1 グリフ (GID 0: [0, -150]..[500, 850]) を持つ最小 SFNT
     const glyf = new Uint8Array(36); // 34 バイト本体 + 4 バイト境界パディング
     const gdv = new DataView(glyf.buffer);
     gdv.setInt16(0, 1, false); // numberOfContours
     gdv.setInt16(2, 0, false); // xMin
-    gdv.setInt16(4, -200, false); // yMin
+    gdv.setInt16(4, -150, false); // yMin
     gdv.setInt16(6, 500, false); // xMax
-    gdv.setInt16(8, 800, false); // yMax
+    gdv.setInt16(8, 850, false); // yMax
     gdv.setUint16(10, 3, false); // endPtsOfContours[0]
     gdv.setUint16(12, 0, false); // instructionLength
     // flags: 4 頂点すべて on-curve (0x01) + 2 バイト符号付き delta
@@ -44,8 +44,8 @@
     gdv.setInt16(20, 500, false);
     gdv.setInt16(22, 0, false);
     gdv.setInt16(24, -500, false);
-    // dy: -200, 0, 1000, 0
-    gdv.setInt16(26, -200, false);
+    // dy: -150, 0, 1000, 0
+    gdv.setInt16(26, -150, false);
     gdv.setInt16(28, 0, false);
     gdv.setInt16(30, 1000, false);
     gdv.setInt16(32, 0, false);
@@ -60,16 +60,16 @@
     writeU32(head, 12, 0x5f0f3cf5); // magicNumber
     writeU16(head, 18, 1000); // unitsPerEm
     writeI16(head, 36, 0); // xMin
-    writeI16(head, 38, -200); // yMin
+    writeI16(head, 38, -150); // yMin
     writeI16(head, 40, 500); // xMax
-    writeI16(head, 42, 800); // yMax
+    writeI16(head, 42, 850); // yMax
     writeU16(head, 46, 8); // lowestRecPPEM
     writeI16(head, 48, 2); // fontDirectionHint
 
     const hhea = new Uint8Array(36);
     writeU32(hhea, 0, 0x00010000);
-    writeI16(hhea, 4, 800); // Ascender
-    writeI16(hhea, 6, -200); // Descender
+    writeI16(hhea, 4, 850); // Ascender
+    writeI16(hhea, 6, -150); // Descender
     writeU16(hhea, 10, 1000); // advanceWidthMax
     writeI16(hhea, 18, 1); // caretSlopeRise
     writeU16(hhea, 34, 1); // numberOfHMetrics
@@ -170,6 +170,8 @@
         for (const run of line.runs || []) {
           const fs = Math.max(1, Number(run.fontSize) || 20);
           for (const ce of run.chars || []) {
+            const cp = ce.ch?.codePointAt(0);
+            if (cp == null || cp < 0x20) continue;
             const key = `${run.isMono ? 1 : 0}\0${ce.ch}`;
             if (!keyToEntry.has(key) && entries.length < 65000) {
               const cid = entries.length + 1;
@@ -388,7 +390,7 @@
         startObj(descriptorId);
         pushAscii(
           `<< /Type /FontDescriptor /FontName /Key2PdfHidden /Flags 4 ` +
-            `/FontBBox [0 -200 500 800] /ItalicAngle 0 /Ascent 800 /Descent -200 ` +
+            `/FontBBox [0 -150 500 850] /ItalicAngle 0 /Ascent 850 /Descent -150 ` +
             `/CapHeight 700 /StemV 80 /FontFile2 ${fontFileId} 0 R >>\nendobj\n`,
         );
 
