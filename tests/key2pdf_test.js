@@ -58,10 +58,26 @@ function createSpyCanvasClass() {
         },
         drawImage() {},
         fillText(text, x, y) {
-          ops.push({ type: "fillText", text, x, y, fillStyle: ctx.fillStyle, font: ctx.font });
+          ops.push({
+            type: "fillText",
+            text,
+            x,
+            y,
+            textBaseline: ctx.textBaseline,
+            fillStyle: ctx.fillStyle,
+            font: ctx.font,
+          });
         },
         measureText(text) {
-          return { width: String(text).length * 10 };
+          const fsMatch = String(ctx.font || "").match(/(\d+(?:\.\d+)?)px/);
+          const fs = fsMatch ? Number(fsMatch[1]) : 16;
+          // ブラウザ同様 textBaseline==="top" のときは fontBoundingBoxAscent が小さい値を返す挙動を再現
+          const isTop = ctx.textBaseline === "top";
+          return {
+            width: String(text).length * 10,
+            fontBoundingBoxAscent: isTop ? 2 : fs * 0.85,
+            fontBoundingBoxDescent: isTop ? fs : fs * 0.15,
+          };
         },
       };
       return ctx;
@@ -474,13 +490,75 @@ Deno.test("CanvasRenderer: 明示ボックス中央配置と移動済み接続�
 
     const textOp = ops.find((o) => o.type === "fillText" && o.text === "一覧");
     assert.ok(textOp);
-    // 明示ボックス (y=240, h=100) 内の中央付近に描画される（上辺 y=240 に張り付かない）
-    assert.equal(textOp.y > 260 && textOp.y < 290, true);
+    assert.equal(textOp.textBaseline, "alphabetic");
+    // 明示ボックス (y=240, h=100) 内の中央付近にベースラインが配置され、PDF 側 Tm Y と完全一致する
+    assert.equal(textOp.y > 280 && textOp.y < 325, true);
+    const pdfLatin1 = new TextDecoder("latin1").decode(res.pdfBytes);
+    const expectedPdfY = Number((540 - textOp.y * 0.5).toFixed(2).replace(/\.00$/, ""));
+    assert.equal(pdfLatin1.includes(` ${expectedPdfY} Tm\n`), true);
 
     // 移動後の接続元ボックス左端 (x=820) 付近から線が始まっている
     const moveOp = ops.find((o) => o.type === "moveTo");
     assert.ok(moveOp);
     assert.equal(moveOp.x > 780 && moveOp.x <= 822, true);
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("CanvasRenderer: 明朝・太字ゴシック・欧文フォントの汎用解決とベースライン一致", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const doc = {
+      scenes: [{
+        width: 1920,
+        height: 1080,
+        items: [{
+          id: "text-fonts",
+          kind: "text",
+          zIndex: 0,
+          x: 100,
+          y: 200,
+          width: 800,
+          height: 200,
+          geomWidth: 800,
+          geomHeight: 0,
+          align: "left",
+          verticalAlign: "top",
+          padding: { top: 4, right: 4, bottom: 4, left: 4 },
+          paragraphs: [
+            {
+              align: "left",
+              lineHeight: 1.2,
+              runs: [{ text: "明朝見出し", fontSize: 40, fontName: "HiraMinProN-W3" }],
+            },
+            {
+              align: "left",
+              lineHeight: 1.2,
+              runs: [{ text: "太字ゴシック", fontSize: 40, fontName: "HiraKakuProN-W6" }],
+            },
+            {
+              align: "left",
+              lineHeight: 1.2,
+              runs: [{ text: "Helvetica Body", fontSize: 32, fontName: "HelveticaNeue-Light" }],
+            },
+          ],
+        }],
+      }],
+    };
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    const minchoOp = ops.find((o) => o.type === "fillText" && o.text === "明朝見出し");
+    const boldOp = ops.find((o) => o.type === "fillText" && o.text === "太字ゴシック");
+    const helvOp = ops.find((o) => o.type === "fillText" && o.text === "Helvetica Body");
+    assert.ok(minchoOp?.font.includes("Hiragino Mincho ProN") && minchoOp.font.includes("serif"));
+    assert.ok(boldOp?.font.startsWith("700 ") && boldOp.font.includes("Hiragino Kaku Gothic ProN"));
+    assert.ok(helvOp?.font.startsWith("300 ") && helvOp.font.includes("Helvetica Neue"));
   } finally {
     globalThis.OffscreenCanvas = originalOffscreen;
   }

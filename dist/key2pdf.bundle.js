@@ -240,14 +240,14 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
    * @returns {Uint8Array}
    */
   function buildMinimalTrueTypeFont() {
-    // 1 グリフ (GID 0: [0, -200]..[500, 800]) を持つ最小 SFNT
+    // 1 グリフ (GID 0: [0, -150]..[500, 850]) を持つ最小 SFNT
     const glyf = new Uint8Array(36); // 34 バイト本体 + 4 バイト境界パディング
     const gdv = new DataView(glyf.buffer);
     gdv.setInt16(0, 1, false); // numberOfContours
     gdv.setInt16(2, 0, false); // xMin
-    gdv.setInt16(4, -200, false); // yMin
+    gdv.setInt16(4, -150, false); // yMin
     gdv.setInt16(6, 500, false); // xMax
-    gdv.setInt16(8, 800, false); // yMax
+    gdv.setInt16(8, 850, false); // yMax
     gdv.setUint16(10, 3, false); // endPtsOfContours[0]
     gdv.setUint16(12, 0, false); // instructionLength
     // flags: 4 頂点すべて on-curve (0x01) + 2 バイト符号付き delta
@@ -260,8 +260,8 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     gdv.setInt16(20, 500, false);
     gdv.setInt16(22, 0, false);
     gdv.setInt16(24, -500, false);
-    // dy: -200, 0, 1000, 0
-    gdv.setInt16(26, -200, false);
+    // dy: -150, 0, 1000, 0
+    gdv.setInt16(26, -150, false);
     gdv.setInt16(28, 0, false);
     gdv.setInt16(30, 1000, false);
     gdv.setInt16(32, 0, false);
@@ -276,16 +276,16 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     writeU32(head, 12, 0x5f0f3cf5); // magicNumber
     writeU16(head, 18, 1000); // unitsPerEm
     writeI16(head, 36, 0); // xMin
-    writeI16(head, 38, -200); // yMin
+    writeI16(head, 38, -150); // yMin
     writeI16(head, 40, 500); // xMax
-    writeI16(head, 42, 800); // yMax
+    writeI16(head, 42, 850); // yMax
     writeU16(head, 46, 8); // lowestRecPPEM
     writeI16(head, 48, 2); // fontDirectionHint
 
     const hhea = new Uint8Array(36);
     writeU32(hhea, 0, 0x00010000);
-    writeI16(hhea, 4, 800); // Ascender
-    writeI16(hhea, 6, -200); // Descender
+    writeI16(hhea, 4, 850); // Ascender
+    writeI16(hhea, 6, -150); // Descender
     writeU16(hhea, 10, 1000); // advanceWidthMax
     writeI16(hhea, 18, 1); // caretSlopeRise
     writeU16(hhea, 34, 1); // numberOfHMetrics
@@ -386,6 +386,8 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
         for (const run of line.runs || []) {
           const fs = Math.max(1, Number(run.fontSize) || 20);
           for (const ce of run.chars || []) {
+            const cp = ce.ch?.codePointAt(0);
+            if (cp == null || cp < 0x20) continue;
             const key = `${run.isMono ? 1 : 0}\0${ce.ch}`;
             if (!keyToEntry.has(key) && entries.length < 65000) {
               const cid = entries.length + 1;
@@ -604,7 +606,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
         startObj(descriptorId);
         pushAscii(
           `<< /Type /FontDescriptor /FontName /Key2PdfHidden /Flags 4 ` +
-            `/FontBBox [0 -200 500 800] /ItalicAngle 0 /Ascent 800 /Descent -200 ` +
+            `/FontBBox [0 -150 500 850] /ItalicAngle 0 /Ascent 850 /Descent -150 ` +
             `/CapHeight 700 /StemV 80 /FontFile2 ${fontFileId} 0 R >>\nendobj\n`,
         );
 
@@ -1487,23 +1489,89 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
   const DEFAULT_JPEG_QUALITY = 0.92;
   const SANS_FONT_STACK =
     '"Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", "Meiryo", "Noto Sans JP", system-ui, sans-serif';
+  const SERIF_FONT_STACK =
+    '"Hiragino Mincho ProN", "Yu Mincho", "MS PMincho", "Times New Roman", "Noto Serif JP", Georgia, serif';
+  const ROUNDED_FONT_STACK =
+    '"Hiragino Maru Gothic ProN", "Hiragino Sans", "Yu Gothic", "Meiryo", "Noto Sans JP", system-ui, sans-serif';
   const MONO_FONT_STACK =
     '"Menlo", "Monaco", "SFMono-Regular", "Consolas", "Noto Sans Mono CJK JP", monospace';
 
+  const POSTSCRIPT_FAMILY_MAP = [
+    [/^HiraKakuProN/i, '"Hiragino Kaku Gothic ProN", "Hiragino Sans"'],
+    [/^HiraginoSans/i, '"Hiragino Sans"'],
+    [/^HiraMinProN/i, '"Hiragino Mincho ProN"'],
+    [/^HiraMaruProN/i, '"Hiragino Maru Gothic ProN"'],
+    [/^YuGo/i, '"Yu Gothic"'],
+    [/^YuMin/i, '"Yu Mincho"'],
+    [/^HelveticaNeue/i, '"Helvetica Neue"'],
+    [/^Helvetica/i, '"Helvetica"'],
+    [/^TimesNewRoman/i, '"Times New Roman"'],
+    [/^CourierNew/i, '"Courier New"'],
+    [/^AvenirNext/i, '"Avenir Next"'],
+    [/^SFPro/i, '"SF Pro Display", "SF Pro Text"'],
+  ];
+
   function isMonoFont(fontName) {
-    return /menlo|monaco|courier|consolas|mono/i.test(String(fontName || ""));
+    return /menlo|monaco|courier|consolas|sfmono|sourcecodepro|firacode|jetbrains|inconsolata|mono/i
+      .test(String(fontName || ""));
+  }
+
+  function isSerifFont(fontName) {
+    return /mincho|minpron|times|georgia|palatino|baskerville|garamond|cochin|serif/i
+      .test(String(fontName || ""));
+  }
+
+  function isRoundedFont(fontName) {
+    return /maru|round/i.test(String(fontName || ""));
   }
 
   function hasCjkChars(text) {
     return /[\u3000-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/.test(String(text || ""));
   }
 
+  function resolveFontWeight(run) {
+    if (run?.bold) return "700";
+    const fn = String(run?.fontName || "");
+    if (/(?:bold|heavy|black|extrab|ultrab|-w[6-9]\b)/i.test(fn)) return "700";
+    if (/(?:semibold|demibold|-w5\b)/i.test(fn)) return "600";
+    if (/(?:medium|-w4\b)/i.test(fn)) return "500";
+    if (/(?:light|thin|ultralight|-w[12]\b)/i.test(fn)) return "300";
+    return "";
+  }
+
+  function resolveCssFamilyStack(fontName) {
+    const raw = String(fontName || "").trim();
+    const fallback = isMonoFont(raw)
+      ? MONO_FONT_STACK
+      : isSerifFont(raw)
+      ? SERIF_FONT_STACK
+      : isRoundedFont(raw)
+      ? ROUNDED_FONT_STACK
+      : SANS_FONT_STACK;
+    if (!raw) return fallback;
+
+    for (const [pattern, cssName] of POSTSCRIPT_FAMILY_MAP) {
+      if (pattern.test(raw)) return `${cssName}, ${fallback}`;
+    }
+    const baseName = raw.replace(
+      /[-_](?:Regular|Bold|Italic|Oblique|Medium|Light|Semibold|W\d+).*$/i,
+      "",
+    )
+      .replace(/PS(?:MT|BoldMT|ItalicMT)?$/i, "")
+      .replace(/[^A-Za-z0-9\s\-_]/g, "")
+      .trim();
+    return baseName ? `"${baseName}", ${fallback}` : fallback;
+  }
+
   function buildFont(run) {
     const fontSize = Math.max(10, Number(run?.fontSize) || 22);
-    const italic = run?.italic ? "italic " : "";
-    const bold = run?.bold ? "700 " : "";
-    const family = isMonoFont(run?.fontName) ? MONO_FONT_STACK : SANS_FONT_STACK;
-    return `${italic}${bold}${fontSize}px ${family}`;
+    const fn = String(run?.fontName || "");
+    const isItalic = Boolean(run?.italic) || /(?:italic|oblique)/i.test(fn);
+    const italic = isItalic ? "italic " : "";
+    const weight = resolveFontWeight(run);
+    const weightPrefix = weight ? `${weight} ` : "";
+    const family = resolveCssFamilyStack(fn);
+    return `${italic}${weightPrefix}${fontSize}px ${family}`;
   }
 
   function toCanvasRadians(angleDegrees) {
@@ -1800,16 +1868,27 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     ctx.restore();
   }
 
-  function measureFontAscent(ctx, font, fontSize) {
+  function measureFontMetrics(ctx, font, fontSize) {
+    const prevBaseline = ctx.textBaseline;
     ctx.font = font;
+    ctx.textBaseline = "alphabetic";
     const m = ctx.measureText("あMg");
-    if (Number.isFinite(m?.fontBoundingBoxAscent) && m.fontBoundingBoxAscent > 0) {
-      return m.fontBoundingBoxAscent;
-    }
-    if (Number.isFinite(m?.actualBoundingBoxAscent) && m.actualBoundingBoxAscent > 0) {
-      return m.actualBoundingBoxAscent;
-    }
-    return fontSize * 0.85;
+    ctx.textBaseline = prevBaseline;
+    const ascent = Number.isFinite(m?.fontBoundingBoxAscent) && m.fontBoundingBoxAscent > 0
+      ? m.fontBoundingBoxAscent
+      : Number.isFinite(m?.actualBoundingBoxAscent) && m.actualBoundingBoxAscent > 0
+      ? m.actualBoundingBoxAscent
+      : fontSize * 0.85;
+    const descent = Number.isFinite(m?.fontBoundingBoxDescent) && m.fontBoundingBoxDescent >= 0
+      ? m.fontBoundingBoxDescent
+      : Number.isFinite(m?.actualBoundingBoxDescent) && m.actualBoundingBoxDescent >= 0
+      ? m.actualBoundingBoxDescent
+      : fontSize * 0.15;
+    return {
+      ascent,
+      descent,
+      emRatio: fontSize > 0 ? (ascent + descent) / fontSize : 1.16,
+    };
   }
 
   function collectCharEntries(ctx, font, text, totalWidth, charCache) {
@@ -1846,7 +1925,6 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
       : Array(rows.length).fill(defaultRowH);
 
     const fontSize = table.fontSize || 24;
-    ctx.textBaseline = "middle";
 
     let curY = table.y;
     for (let r = 0; r < rows.length; r++) {
@@ -1868,16 +1946,18 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
         ).replace(/\uFFFC/g, "").trim();
         if (cellText) {
           const cellFont = `${isHeader ? "600 " : ""}${fontSize}px ${SANS_FONT_STACK}`;
+          const metrics = measureFontMetrics(ctx, cellFont, fontSize);
+          const baselineY = curY + (rh + metrics.ascent - metrics.descent) / 2;
           ctx.fillStyle = "#0f172a";
           ctx.font = cellFont;
           ctx.textAlign = "center";
+          ctx.textBaseline = "alphabetic";
           const maxCellW = Math.max(8, cw - 16);
-          ctx.fillText(cellText, curX + cw / 2, curY + rh / 2, maxCellW);
+          ctx.fillText(cellText, curX + cw / 2, baselineY, maxCellW);
           if (textLines) {
             const measuredW = Number(ctx.measureText(cellText).width) || 0;
             const drawnW = Math.min(measuredW, maxCellW);
             const cellX = curX + (cw - drawnW) / 2;
-            const baselineY = curY + rh / 2 + fontSize * 0.35;
             textLines.push({
               x: cellX,
               y: baselineY,
@@ -2038,10 +2118,12 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
       const lines = wrapStyledParagraph(ctx, scaledPara, wrapWidth);
       for (const line of lines) {
         const lineText = (line.runs || []).map((r) => r.text || "").join("");
-        // CoreText 実測メトリクス:
-        // Menlo 等幅は ASCII 行 (~1.164) と和文混在フォールバック行 (~1.64) で行送りが異なる
-        // Hiragino Sans 等プロポーショナル和文は ~1.28 倍の行送りを持つ
-        const metricFactor = hasMono ? (hasCjkChars(lineText) ? 1.64 : 1.164) : 1.28;
+        const primaryFont = line.runs?.[0]?.font || buildFont({ fontSize: line.maxFontSize });
+        const metrics = measureFontMetrics(ctx, primaryFont, line.maxFontSize);
+        // 実測 em 比を下限にしつつ、macOS CoreText と同等の行送り（等幅和文 ~1.64 / 和文 ~1.28 / 欧文 ~1.16）を保証
+        const hasCjk = hasCjkChars(lineText);
+        const minMetricFactor = hasMono ? (hasCjk ? 1.64 : 1.164) : (hasCjk ? 1.28 : 1.16);
+        const metricFactor = Math.max(metrics.emRatio, minMetricFactor);
         const lineHeightPx = line.maxFontSize * rawLh * metricFactor;
         wrappedLines.push({
           ...line,
@@ -2108,7 +2190,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     }
 
     ctx.textAlign = "left";
-    ctx.textBaseline = "top";
+    ctx.textBaseline = "alphabetic";
 
     let curY = startY;
     for (const line of wrappedLines) {
@@ -2124,21 +2206,36 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
       const lineStartX = curX;
       const pdfRuns = [];
       let lineAscent = 0;
+      let lineDescent = 0;
+      for (const run of line.runs) {
+        if (!run.text) continue;
+        const fs = Math.max(10, Number(run.fontSize) || 20);
+        const m = measureFontMetrics(ctx, run.font, fs);
+        lineAscent = Math.max(lineAscent, m.ascent);
+        lineDescent = Math.max(lineDescent, m.descent);
+      }
+      if (lineAscent <= 0) lineAscent = line.maxFontSize * 0.85;
+      if (lineDescent <= 0) lineDescent = line.maxFontSize * 0.15;
+      const baselineY = curY + lineAscent;
 
       for (const run of line.runs) {
         if (!run.text) continue;
         if (run.backgroundColor) {
           ctx.fillStyle = run.backgroundColor;
-          ctx.fillRect(curX, curY, run.width + 1, line.maxFontSize * 1.15);
+          ctx.fillRect(
+            curX,
+            curY,
+            run.width + 1,
+            Math.max(line.maxFontSize * 1.15, lineAscent + lineDescent),
+          );
         }
         ctx.font = run.font;
         const fillColor = resolveReadableColor(run.color, Boolean(run.backgroundColor));
         ctx.fillStyle = fillColor;
-        ctx.fillText(run.text, curX, curY);
+        ctx.fillText(run.text, curX, baselineY);
 
         const fs = Math.max(10, Number(run.fontSize) || 20);
         if (textLines && run.text.length > 0) {
-          lineAscent = Math.max(lineAscent, measureFontAscent(ctx, run.font, fs));
           pdfRuns.push({
             text: run.text,
             fontSize: fs,
@@ -2152,16 +2249,16 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
           ctx.strokeStyle = fillColor;
           ctx.lineWidth = Math.max(1, fs * 0.06);
           ctx.beginPath();
-          ctx.moveTo(curX, curY + fs * 0.96);
-          ctx.lineTo(curX + run.width, curY + fs * 0.96);
+          ctx.moveTo(curX, baselineY + Math.max(2, lineDescent * 0.45));
+          ctx.lineTo(curX + run.width, baselineY + Math.max(2, lineDescent * 0.45));
           ctx.stroke();
         }
         if (run.strikethru) {
           ctx.strokeStyle = fillColor;
           ctx.lineWidth = Math.max(1.5, fs * 0.07);
           ctx.beginPath();
-          ctx.moveTo(curX, curY + fs * 0.5);
-          ctx.lineTo(curX + run.width, curY + fs * 0.5);
+          ctx.moveTo(curX, baselineY - lineAscent * 0.36);
+          ctx.lineTo(curX + run.width, baselineY - lineAscent * 0.36);
           ctx.stroke();
         }
         curX += run.width;
@@ -2170,7 +2267,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
       if (textLines && pdfRuns.some((r) => r.text.trim().length > 0)) {
         textLines.push({
           x: lineStartX,
-          y: curY + (lineAscent || line.maxFontSize * 0.85),
+          y: baselineY,
           fontSize: pdfRuns[0].fontSize,
           runs: pdfRuns,
         });
