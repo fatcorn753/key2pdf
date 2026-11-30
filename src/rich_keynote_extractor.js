@@ -125,7 +125,9 @@
     visited.add(styleId);
 
     const entry = un.get(styleId);
-    const msgs = (entry?.messages || []).filter((m) => m?.info?.type === 2025);
+    const msgs = (entry?.messages || []).filter((m) =>
+      m?.info?.type === 2025 || m?.info?.type === 3015
+    );
     if (msgs.length === 0) {
       return resolveShapeStyle(un, undefined, visited);
     }
@@ -179,7 +181,9 @@
             ? "bottom"
             : "top";
         }
-        if (sp.padding) {
+        if (sp.paddingNull === true) {
+          resolved.padding = { top: 0, right: 0, bottom: 0, left: 0 };
+        } else if (sp.padding) {
           resolved.padding = {
             top: Number(sp.padding.top || 0),
             right: Number(sp.padding.right || 0),
@@ -190,12 +194,53 @@
         if (Number.isFinite(sp.opacity)) {
           resolved.opacity = Number(sp.opacity);
         }
-        if (sp.paragraphStyle) {
+        if (sp.paragraphStyleNull === true) {
+          delete resolved.paragraphStyle;
+        } else if (sp.paragraphStyle) {
           resolved.paragraphStyle = refId(sp.paragraphStyle);
         }
       }
     }
     return resolved;
+  }
+
+  /**
+   * ColumnStyleArchive (type 2024) の継承チェーンを解決する
+   * @param {Map<string, object>} un
+   * @param {string | undefined} styleId
+   * @param {Set<string>} [visited]
+   * @returns {object}
+   */
+  function resolveColumnStyle(un, styleId, visited = new Set()) {
+    if (!styleId || visited.has(styleId)) return {};
+    visited.add(styleId);
+
+    const entry = un.get(styleId);
+    const msg = (entry?.messages || []).find((m) => m?.info?.type === 2024);
+    if (!msg) return {};
+
+    const next = resolveColumnStyle(un, getParentStyleId(msg.data), visited);
+    const cp = msg.data?.columnProperties;
+    if (!cp) return next;
+
+    if (Number.isFinite(cp.verticalAlignment)) {
+      next.verticalAlign = cp.verticalAlignment === 1
+        ? "middle"
+        : cp.verticalAlignment === 2
+        ? "bottom"
+        : "top";
+    }
+    if (cp.paddingNull === true) {
+      next.padding = { top: 0, right: 0, bottom: 0, left: 0 };
+    } else if (cp.padding) {
+      next.padding = {
+        top: Number(cp.padding.top || 0),
+        right: Number(cp.padding.right || 0),
+        bottom: Number(cp.padding.bottom || 0),
+        left: Number(cp.padding.left || 0),
+      };
+    }
+    return next;
   }
 
   /**
@@ -240,9 +285,17 @@
     if (Number.isFinite(cp.fontSize) && Number(cp.fontSize) > 0) {
       next.fontSize = Number(cp.fontSize);
     }
-    if (cp.fontName) next.fontName = String(cp.fontName);
-    const fg = toRgba(cp.fontColor || cp.tsdFill?.color);
-    if (fg) next.color = fg;
+    if (cp.fontNameNull === true) {
+      delete next.fontName;
+    } else if (cp.fontName) {
+      next.fontName = String(cp.fontName);
+    }
+    if (cp.fontColorNull === true) {
+      delete next.color;
+    } else {
+      const fg = toRgba(cp.fontColor || cp.tsdFill?.color);
+      if (fg) next.color = fg;
+    }
     if (cp.backgroundColorNull === true) {
       next.backgroundColor = null;
     } else if (cp.backgroundColor) {
@@ -256,12 +309,29 @@
     if (Number.isFinite(pp.alignment)) {
       next.align = normalizeAlignment(Number(pp.alignment));
     }
-    if (Number.isFinite(pp.lineSpacing?.amount) && Number(pp.lineSpacing.amount) > 0) {
+    if (pp.lineSpacingNull === true) {
+      delete next.lineHeight;
+      delete next.lineSpacing;
+    } else if (pp.lineSpacing && Number.isFinite(pp.lineSpacing.amount)) {
+      const mode = Number.isFinite(pp.lineSpacing.mode) ? Number(pp.lineSpacing.mode) : 0;
       const amount = Number(pp.lineSpacing.amount);
-      next.lineHeight = amount < 1 ? 1.2 : amount;
+      if (mode === 0) {
+        if (amount > 0) {
+          next.lineHeight = amount;
+          next.lineSpacing = { mode: 0, amount };
+        }
+      } else if (mode >= 1 && mode <= 4 && amount >= 0) {
+        next.lineSpacing = { mode, amount };
+        if (mode === 2 && amount > 0) {
+          delete next.lineHeight;
+        }
+      }
     }
     if (Number.isFinite(pp.spaceBefore)) next.spaceBefore = Number(pp.spaceBefore);
     if (Number.isFinite(pp.spaceAfter)) next.spaceAfter = Number(pp.spaceAfter);
+    if (Number.isFinite(pp.leftIndent)) next.leftIndent = Number(pp.leftIndent);
+    if (Number.isFinite(pp.firstLineIndent)) next.firstLineIndent = Number(pp.firstLineIndent);
+    if (Number.isFinite(pp.rightIndent)) next.rightIndent = Number(pp.rightIndent);
 
     return next;
   }
@@ -285,15 +355,18 @@
     if (!rawText) return null;
 
     // Keynote スライド番号プレースホルダ (\uFFFC) を実際のページ番号に置換
-    if (rawText === "\uFFFC" && options.slideNumber) {
+    // 本文中に \uFFFC が混在する場合はスタイル境界インデックスをずらさないようスライス後に除去する
+    const isSlideNumOnly = rawText === "\uFFFC" && Boolean(options.slideNumber);
+    if (isSlideNumOnly) {
       rawText = String(options.slideNumber);
-    } else {
-      rawText = rawText.replace(/\uFFFC/g, "");
     }
-    if (!rawText.trim()) return null;
+    if (!rawText.replace(/\uFFFC/g, "").trim()) return null;
 
     const paraEntries = normalizeStyleEntries(storageMsg.tableParaStyle?.entries);
     const charEntries = normalizeStyleEntries(storageMsg.tableCharStyle?.entries);
+    const layoutEntries = normalizeStyleEntries(storageMsg.tableLayoutStyle?.entries);
+    const layoutStyleId = findParaStyleIdAt(layoutEntries, 0);
+    const layoutStyle = layoutStyleId ? resolveColumnStyle(un, layoutStyleId) : {};
 
     const splitPoints = new Set([0, rawText.length]);
     for (const e of paraEntries) {
@@ -313,9 +386,27 @@
     const paragraphs = [];
     let currentRuns = [];
     let currentParaStyle = null;
+    let lastFontSize;
+    let lastFontName;
 
-    const baseParaId = findStyleIdAt(paraEntries, 0) || options.defaultParaStyleId;
+    const baseParaId = findParaStyleIdAt(paraEntries, 0) || options.defaultParaStyleId;
     const baseStyle = resolveCharParaStyle(un, baseParaId);
+
+    const buildParagraph = (pStyle, runs, charStyleAtBreak = {}) => ({
+      align: pStyle.align || baseStyle.align || "left",
+      lineHeight: pStyle.lineHeight || baseStyle.lineHeight || 1.2,
+      lineSpacing: pStyle.lineSpacing || baseStyle.lineSpacing || null,
+      spaceBefore: Number(pStyle.spaceBefore || 0),
+      spaceAfter: Number(pStyle.spaceAfter || 0),
+      leftIndent: Number(pStyle.leftIndent || 0),
+      firstLineIndent: Number(pStyle.firstLineIndent || 0),
+      rightIndent: Number(pStyle.rightIndent || 0),
+      fontSize: charStyleAtBreak.fontSize || pStyle.fontSize || lastFontSize ||
+        baseStyle.fontSize || options.defaultFontSize || 24,
+      fontName: charStyleAtBreak.fontName || pStyle.fontName || lastFontName ||
+        baseStyle.fontName,
+      runs,
+    });
 
     for (let p = 0; p < sortedPoints.length - 1; p++) {
       const start = sortedPoints[p];
@@ -326,17 +417,16 @@
       if (slice === "\n") {
         const pStyle = currentParaStyle ||
           resolveCharParaStyle(un, findParaStyleIdAt(paraEntries, start) || baseParaId);
-        paragraphs.push({
-          align: pStyle.align || baseStyle.align || "left",
-          lineHeight: pStyle.lineHeight || baseStyle.lineHeight || 1.2,
-          spaceBefore: Number(pStyle.spaceBefore || 0),
-          spaceAfter: Number(pStyle.spaceAfter || 0),
-          runs: currentRuns,
-        });
+        const cId = currentRuns.length === 0 ? findStyleIdAt(charEntries, start) : undefined;
+        const cStyle = cId ? resolveCharParaStyle(un, cId) : {};
+        paragraphs.push(buildParagraph(pStyle, currentRuns, cStyle));
         currentRuns = [];
         currentParaStyle = null;
         continue;
       }
+
+      const cleanSlice = isSlideNumOnly ? slice : slice.replace(/\uFFFC/g, "");
+      if (!cleanSlice) continue;
 
       const pId = findParaStyleIdAt(paraEntries, start) || baseParaId;
       const cId = findStyleIdAt(charEntries, start);
@@ -352,9 +442,11 @@
       const bold = Boolean(merged.bold ?? options.defaultBold);
       const italic = Boolean(merged.italic);
       const color = merged.color || "#000000";
+      lastFontSize = fontSize;
+      if (merged.fontName) lastFontName = merged.fontName;
 
       currentRuns.push({
-        text: slice,
+        text: cleanSlice,
         fontSize,
         fontName: merged.fontName,
         color,
@@ -368,22 +460,18 @@
 
     if (currentRuns.length > 0 || paragraphs.length === 0) {
       const pStyle = currentParaStyle || baseStyle;
-      paragraphs.push({
-        align: pStyle.align || baseStyle.align || "left",
-        lineHeight: pStyle.lineHeight || baseStyle.lineHeight || 1.2,
-        spaceBefore: Number(pStyle.spaceBefore || 0),
-        spaceAfter: Number(pStyle.spaceAfter || 0),
-        runs: currentRuns,
-      });
+      paragraphs.push(buildParagraph(pStyle, currentRuns));
     }
 
     return {
-      plainText: rawText,
+      plainText: isSlideNumOnly ? rawText : rawText.replace(/\uFFFC/g, ""),
       paragraphs,
       align: baseStyle.align || "left",
       lineHeight: baseStyle.lineHeight || 1.2,
+      lineSpacing: baseStyle.lineSpacing || null,
       fontSize: baseStyle.fontSize || options.defaultFontSize || 24,
       color: baseStyle.color || "#000000",
+      layoutStyle,
     };
   }
 
@@ -428,9 +516,11 @@
    * @param {number} x
    * @param {number} y
    * @param {number} angleDeg
-   * @param {{ offsetX: number, offsetY: number, angleDeg: number }} parentTransform
+   * @param {number} childW
+   * @param {number} childH
+   * @param {{ offsetX: number, offsetY: number, width?: number, height?: number, angleDeg: number }} parentTransform
    */
-  function applyParentTransform(x, y, angleDeg, parentTransform) {
+  function applyParentTransform(x, y, angleDeg, childW, childH, parentTransform) {
     if (
       !parentTransform ||
       (parentTransform.offsetX === 0 && parentTransform.offsetY === 0 &&
@@ -438,12 +528,25 @@
     ) {
       return { x, y, angleDeg };
     }
+    if (parentTransform.angleDeg === 0) {
+      return {
+        x: parentTransform.offsetX + x,
+        y: parentTransform.offsetY + y,
+        angleDeg,
+      };
+    }
     const rad = (-parentTransform.angleDeg * Math.PI) / 180;
     const cos = Math.cos(rad);
     const sin = Math.sin(rad);
+    const pivotX = Number(parentTransform.width || 0) / 2;
+    const pivotY = Number(parentTransform.height || 0) / 2;
+    const halfW = Number(childW || 0) / 2;
+    const halfH = Number(childH || 0) / 2;
+    const dx = x + halfW - pivotX;
+    const dy = y + halfH - pivotY;
     return {
-      x: parentTransform.offsetX + x * cos - y * sin,
-      y: parentTransform.offsetY + x * sin + y * cos,
+      x: parentTransform.offsetX + pivotX + dx * cos - dy * sin - halfW,
+      y: parentTransform.offsetY + pivotY + dx * sin + dy * cos - halfH,
       angleDeg: angleDeg + parentTransform.angleDeg,
     };
   }
@@ -552,21 +655,6 @@
           const rawX = Number(geom?.position?.x || 0);
           const rawY = Number(geom?.position?.y || 0);
           const rawAngle = Number(geom?.angle || 0);
-          const pos = applyParentTransform(rawX, rawY, rawAngle, parentTransform);
-
-          // 3008: TSD.GroupArchive (グループを再帰展開)
-          if (type === 3008) {
-            const nextTransform = {
-              offsetX: pos.x,
-              offsetY: pos.y,
-              angleDeg: pos.angleDeg,
-            };
-            for (const childRef of data.children || []) {
-              await walkDrawable(refId(childRef), nextTransform);
-            }
-            return;
-          }
-
           const geomW = Number(geom?.size?.width || 0);
           const geomH = Number(geom?.size?.height || 0);
           const pathsource = getPathSource(data);
@@ -583,6 +671,30 @@
             ((geomW > 0 && geomH === 0) || (geomW === 0 && geomH > 0));
           const resolvedW = geomW > 0 ? geomW : natW > 0 ? natW : sceneW;
           const resolvedH = hasExplicitZeroLine ? geomH : geomH > 0 ? geomH : natH > 0 ? natH : 48;
+
+          const pos = applyParentTransform(
+            rawX,
+            rawY,
+            rawAngle,
+            geomW || natW,
+            geomH || natH,
+            parentTransform,
+          );
+
+          // 3008: TSD.GroupArchive (グループを再帰展開)
+          if (type === 3008) {
+            const nextTransform = {
+              offsetX: pos.x,
+              offsetY: pos.y,
+              width: geomW,
+              height: geomH,
+              angleDeg: pos.angleDeg,
+            };
+            for (const childRef of data.children || []) {
+              await walkDrawable(refId(childRef), nextTransform);
+            }
+            return;
+          }
 
           const itemBounds = {
             x: pos.x,
@@ -709,6 +821,9 @@
             defaultBold: data.kind === 2,
             defaultParaStyleId,
           });
+          const effectiveVerticalAlign = richText?.layoutStyle?.verticalAlign ||
+            shapeStyle.verticalAlign;
+          const effectivePadding = richText?.layoutStyle?.padding || shapeStyle.padding;
 
           const hasVisibleShape = Boolean(shapeStyle.fillColor) ||
             shapeStyle.strokeWidth > 0 ||
@@ -728,8 +843,8 @@
               else if (richText.align === "right") resolvedX = pos.x - natW;
             }
             if (geomH === 0 && natH > 0) {
-              if (shapeStyle.verticalAlign === "middle") resolvedY = pos.y - natH / 2;
-              else if (shapeStyle.verticalAlign === "bottom") resolvedY = pos.y - natH;
+              if (effectiveVerticalAlign === "middle") resolvedY = pos.y - natH / 2;
+              else if (effectiveVerticalAlign === "bottom") resolvedY = pos.y - natH;
             }
             itemBoundsById.set(drawableId, {
               x: resolvedX,
@@ -761,6 +876,7 @@
           }
 
           if (richText) {
+            const { layoutStyle: _layoutStyle, ...richTextFields } = richText;
             items.push({
               id: `text-${drawableId}`,
               kind: "text",
@@ -777,10 +893,10 @@
               naturalWidth: natW,
               naturalHeight: natH,
               angle: pos.angleDeg,
-              padding: shapeStyle.padding,
-              verticalAlign: shapeStyle.verticalAlign,
+              padding: effectivePadding,
+              verticalAlign: effectiveVerticalAlign,
               boxShapeStyle: isAutoSizedShapeText && hasVisibleShape ? shapeStyle : null,
-              ...richText,
+              ...richTextFields,
             });
           }
         };
