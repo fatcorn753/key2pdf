@@ -11,10 +11,10 @@
   - 段落・文字ラン単位の装飾（色分け・背景網掛け・斜体・太字・下線・取り消し線 `strikethru`）
   - スライド番号プレースホルダ (`type: 7`) および表セルのスタイル再現
 - **Canvas → マルチページ PDF 1.4 出力 (`src/canvas_renderer.js`, `src/pdf_builder.js`)**
-- **`dist/key2pdf.bundle.js`**: ブラウザ拡張機能や `<script>` で単一ファイル読込できる自己完結バンドル
+- **`dist/key2pdf.bundle.js`**: ブラウザ拡張機能や `<script>` で単一ファイル読込できる自己完結バンドル（Git 管理外、`deno task build` または利用側の取り込みスクリプトで生成）
 
 ## 開発コマンド
 ```sh
 deno task check   # fmt:check + lint + test
-deno task build   # dist/key2pdf.bundle.js を生成
+deno task build   # dist/key2pdf.bundle.js を生成（.gitignore 対象）
 ```
