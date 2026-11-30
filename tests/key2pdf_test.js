@@ -494,7 +494,7 @@ Deno.test("CanvasRenderer: 明示ボックス中央配置と移動済み接続�
     // 明示ボックス (y=240, h=100) 内の中央付近にベースラインが配置され、PDF 側 Tm Y と完全一致する
     assert.equal(textOp.y > 280 && textOp.y < 325, true);
     const pdfLatin1 = new TextDecoder("latin1").decode(res.pdfBytes);
-    const expectedPdfY = Number((540 - textOp.y * 0.5).toFixed(2).replace(/\.00$/, ""));
+    const expectedPdfY = (540 - textOp.y * 0.5).toFixed(2).replace(/\.00$/, "");
     assert.equal(pdfLatin1.includes(` ${expectedPdfY} Tm\n`), true);
 
     // 移動後の接続元ボックス左端 (x=820) 付近から線が始まっている
@@ -559,6 +559,487 @@ Deno.test("CanvasRenderer: 明朝・太字ゴシック・欧文フォントの�
     assert.ok(minchoOp?.font.includes("Hiragino Mincho ProN") && minchoOp.font.includes("serif"));
     assert.ok(boldOp?.font.startsWith("600 ") && boldOp.font.includes("Hiragino Kaku Gothic ProN"));
     assert.ok(helvOp?.font.startsWith("300 ") && helvOp.font.includes("Helvetica Neue"));
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("RichKeynoteExtractor: lineSpacingモード・paddingNull・ColumnStyle・空行フォント・回転グループ・uFFFC境界を正確に抽出する", async () => {
+  const originalParser = globalThis.ManabaExtIworkParser;
+
+  const objects = new Map([
+    ["doc", {
+      messages: [{
+        info: { type: 2 },
+        data: {
+          size: { width: 1920, height: 1080 },
+          slideTree: { slides: [{ identifier: "n1" }] },
+        },
+      }],
+    }],
+    ["n1", { messages: [{ info: { type: 4 }, data: { slide: { identifier: "s1" } } }] }],
+    ["s1", {
+      messages: [{
+        info: { type: 5 },
+        data: {
+          drawablesZOrder: [
+            { identifier: "rotGrp" },
+            { identifier: "codeBox" },
+            { identifier: "inlineObjBox" },
+          ],
+        },
+      }],
+    }],
+    // 90度回転グループ (サイズ 200x100, 位置 100,200) -> 中心 (200,250) 周りに子要素 (0,0,40,20) を回転
+    ["rotGrp", {
+      messages: [{
+        info: { type: 3008 },
+        data: {
+          super: {
+            geometry: {
+              position: { x: 100, y: 200 },
+              size: { width: 200, height: 100 },
+              angle: 90,
+            },
+          },
+          children: [{ identifier: "rotChild" }],
+        },
+      }],
+    }],
+    ["rotChild", {
+      messages: [{
+        info: { type: 2011 },
+        data: {
+          super: {
+            super: {
+              geometry: { position: { x: 0, y: 0 }, size: { width: 40, height: 20 }, angle: 0 },
+              style: { identifier: "child3015Style" },
+            },
+          },
+          isTextBox: false,
+        },
+      }],
+    }],
+    // 3015 TSD.ShapeStyleArchive 継承と 2025 paddingNull
+    ["base3015", {
+      messages: [{
+        info: { type: 3015 },
+        data: {
+          shapeProperties: {
+            stroke: { color: { r: 0.8, g: 0.1, b: 0.1, a: 1 }, width: 4, pattern: { type: 1 } },
+          },
+        },
+      }],
+    }],
+    ["child3015Style", {
+      messages: [{
+        info: { type: 2025 },
+        data: {
+          super: {
+            super: { parent: { identifier: "base3015" } },
+          },
+          shapeProperties: { paddingNull: true },
+        },
+      }],
+    }],
+    // ColumnStyle (2024) + lineSpacing 各モード + 空行フォント継承
+    ["codeParentShapeStyle", {
+      messages: [{
+        info: { type: 2025 },
+        data: {
+          shapeProperties: {
+            padding: { top: 20, right: 20, bottom: 20, left: 20 },
+            verticalAlignment: 0,
+          },
+        },
+      }],
+    }],
+    ["codeShapeStyle", {
+      messages: [{
+        info: { type: 2025 },
+        data: {
+          super: { super: { parent: { identifier: "codeParentShapeStyle" } } },
+          shapeProperties: { paddingNull: true },
+        },
+      }],
+    }],
+    ["colLayout", {
+      messages: [{
+        info: { type: 2024 },
+        data: {
+          columnProperties: {
+            verticalAlignment: 1,
+            padding: { top: 8, right: 6, bottom: 12, left: 6 },
+          },
+        },
+      }],
+    }],
+    ["psCompact", {
+      messages: [{
+        info: { type: 2022 },
+        data: {
+          paraProperties: {
+            lineSpacing: { mode: 0, amount: 0.85 },
+            spaceAfter: 10,
+          },
+          charProperties: { fontSize: 18, fontName: "Menlo-Regular" },
+        },
+      }],
+    }],
+    ["psExact", {
+      messages: [{
+        info: { type: 2022 },
+        data: {
+          super: { parent: { identifier: "psCompact" } },
+          paraProperties: {
+            lineSpacing: { mode: 2, amount: 30 },
+            spaceBefore: 14,
+            spaceAfter: 0,
+          },
+        },
+      }],
+    }],
+    ["psBetween", {
+      messages: [{
+        info: { type: 2022 },
+        data: {
+          super: { parent: { identifier: "psExact" } },
+          paraProperties: {
+            lineSpacing: { mode: 4, amount: 6 },
+          },
+        },
+      }],
+    }],
+    ["codeBox", {
+      messages: [{
+        info: { type: 2011 },
+        data: {
+          super: {
+            super: {
+              geometry: {
+                position: { x: 80, y: 120 },
+                size: { width: 500, height: 300 },
+                angle: 0,
+              },
+              style: { identifier: "codeShapeStyle" },
+            },
+          },
+          ownedStorage: { identifier: "stCode" },
+          isTextBox: true,
+        },
+      }],
+    }],
+    ["stCode", {
+      messages: [{
+        info: { type: 2001 },
+        data: {
+          text: ["A\n\nB\nC"],
+          tableParaStyle: {
+            entries: [
+              { characterIndex: 0, object: { identifier: "psCompact" } },
+              { characterIndex: 3, object: { identifier: "psExact" } },
+              { characterIndex: 5, object: { identifier: "psBetween" } },
+            ],
+          },
+          tableLayoutStyle: {
+            entries: [{ characterIndex: 0, object: { identifier: "colLayout" } }],
+          },
+        },
+      }],
+    }],
+    // \uFFFC を先頭に含む文字列でも charStyle インデックスがずれないことを確認
+    ["inlineObjBox", {
+      messages: [{
+        info: { type: 2011 },
+        data: {
+          super: {
+            super: {
+              geometry: { position: { x: 80, y: 500 }, size: { width: 400, height: 80 }, angle: 0 },
+            },
+          },
+          ownedStorage: { identifier: "stInline" },
+          isTextBox: true,
+        },
+      }],
+    }],
+    ["csBlue", {
+      messages: [{
+        info: { type: 2021 },
+        data: { charProperties: { fontSize: 28, fontColor: { r: 0, g: 0.2, b: 0.9, a: 1 } } },
+      }],
+    }],
+    ["stInline", {
+      messages: [{
+        info: { type: 2001 },
+        data: {
+          text: ["\uFFFC先頭後"],
+          tableCharStyle: {
+            entries: [
+              { characterIndex: 0 },
+              { characterIndex: 2, object: { identifier: "csBlue" } },
+            ],
+          },
+        },
+      }],
+    }],
+  ]);
+
+  globalThis.ManabaExtIworkParser = {
+    __decodeRaw() {
+      return Promise.resolve({
+        zip: { files: {} },
+        limits: {},
+        objects,
+        decodedMessages: objects.size,
+        skippedFrames: 0,
+        helpers: {
+          findDataFile: () => undefined,
+          readZipBytes: () => Promise.resolve(new Uint8Array()),
+          detectMime: () => "image/png",
+          parseChart: () => undefined,
+          parseTableRows: () => [],
+        },
+      });
+    },
+  };
+
+  try {
+    const doc = await RichKeynoteExtractor.extractDocument(new Uint8Array([1, 2, 3]));
+    const items = doc.scenes[0].items;
+
+    // 回転グループの子要素 (親中心 200,250 周りに +90deg = Canvas -90deg 回転)
+    const rotChild = items.find((i) => i.id === "rotChild");
+    assert.ok(rotChild);
+    assert.equal(rotChild.angle, 90);
+    assert.equal(rotChild.shapeStyle.strokeWidth, 4);
+    assert.equal(Math.round(rotChild.x), 140);
+    assert.equal(Math.round(rotChild.y), 320);
+
+    // ColumnStyle (2024) による verticalAlign/padding 上書きと lineSpacing モード・空行フォント継承
+    const codeText = items.find((i) => i.id === "text-codeBox");
+    assert.ok(codeText);
+    assert.equal(codeText.verticalAlign, "middle");
+    assert.deepEqual(codeText.padding, { top: 8, right: 6, bottom: 12, left: 6 });
+    assert.equal(codeText.paragraphs.length, 4);
+    assert.deepEqual(codeText.paragraphs[0].lineSpacing, { mode: 0, amount: 0.85 });
+    assert.equal(codeText.paragraphs[0].spaceAfter, 10);
+    assert.equal(codeText.paragraphs[1].runs.length, 0);
+    assert.equal(codeText.paragraphs[1].fontSize, 18);
+    assert.equal(codeText.paragraphs[1].fontName, "Menlo-Regular");
+    assert.deepEqual(codeText.paragraphs[2].lineSpacing, { mode: 2, amount: 30 });
+    assert.equal(codeText.paragraphs[2].spaceBefore, 14);
+    assert.deepEqual(codeText.paragraphs[3].lineSpacing, { mode: 4, amount: 6 });
+
+    // \uFFFC 除去後もインデックス 2 ("頭後") から csBlue が適用される
+    const inlineText = items.find((i) => i.id === "text-inlineObjBox");
+    assert.ok(inlineText);
+    assert.equal(inlineText.paragraphs[0].runs.length, 2);
+    assert.equal(inlineText.paragraphs[0].runs[0].text, "先");
+    assert.equal(inlineText.paragraphs[0].runs[1].text, "頭後");
+    assert.equal(inlineText.paragraphs[0].runs[1].fontSize, 28);
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+  }
+});
+
+Deno.test("CanvasRenderer: 段落間余白・CoreText非スケールleading・lineSpacingモード・ソフト改行・非対称paddingを反映する", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const doc = {
+      scenes: [{
+        width: 1920,
+        height: 1080,
+        items: [
+          // 1. Hiragino CJK 行送り (mult=1.0 -> 1.50x, mult=1.2 -> 1.70x) と段落間 spaceAfter/spaceBefore 畳み込み
+          {
+            id: "text-para-spacing",
+            kind: "text",
+            zIndex: 0,
+            x: 100,
+            y: 100,
+            resolvedX: 100,
+            resolvedY: 100,
+            width: 800,
+            height: 0,
+            geomWidth: 800,
+            geomHeight: 0,
+            hasExplicitBox: false,
+            align: "left",
+            verticalAlign: "top",
+            padding: { top: 4, right: 4, bottom: 4, left: 4 },
+            paragraphs: [
+              {
+                align: "left",
+                lineHeight: 1.0,
+                lineSpacing: { mode: 0, amount: 1.0 },
+                spaceBefore: 40, // 先頭段落なので上端に余白は入らない
+                spaceAfter: 12,
+                fontSize: 40,
+                fontName: "HiraginoSans-W3",
+                runs: [{
+                  text: "第一段落",
+                  fontSize: 40,
+                  fontName: "HiraginoSans-W3",
+                  color: "#000000",
+                }],
+              },
+              {
+                align: "left",
+                lineHeight: 1.2,
+                lineSpacing: { mode: 0, amount: 1.2 },
+                spaceBefore: 20, // max(12, 20) = 20 が段落間に入る
+                spaceAfter: 0,
+                fontSize: 40,
+                fontName: "HiraginoSans-W3",
+                runs: [{
+                  text: "第二段落\u2028折返し行",
+                  fontSize: 40,
+                  fontName: "HiraginoSans-W3",
+                  color: "#000000",
+                }],
+              },
+            ],
+          },
+          // 2. Menlo ASCII vs CJK 混在と空行フォントサイズ継承
+          {
+            id: "text-mono-mixed",
+            kind: "text",
+            zIndex: 1,
+            x: 100,
+            y: 500,
+            resolvedX: 100,
+            resolvedY: 500,
+            width: 800,
+            height: 0,
+            geomWidth: 800,
+            geomHeight: 0,
+            hasExplicitBox: false,
+            align: "left",
+            verticalAlign: "top",
+            padding: { top: 0, right: 0, bottom: 0, left: 0 },
+            paragraphs: [
+              {
+                align: "left",
+                lineHeight: 1.2,
+                lineSpacing: { mode: 0, amount: 1.2 },
+                spaceBefore: 0,
+                spaceAfter: 0,
+                fontSize: 20,
+                fontName: "Menlo-Regular",
+                runs: [{
+                  text: "<table>",
+                  fontSize: 20,
+                  fontName: "Menlo-Regular",
+                  color: "#000000",
+                }],
+              },
+              {
+                align: "left",
+                lineHeight: 1.2,
+                lineSpacing: { mode: 0, amount: 1.2 },
+                spaceBefore: 0,
+                spaceAfter: 0,
+                fontSize: 20,
+                fontName: "Menlo-Regular",
+                runs: [],
+              },
+              {
+                align: "left",
+                lineHeight: 1.2,
+                lineSpacing: { mode: 0, amount: 1.2 },
+                spaceBefore: 0,
+                spaceAfter: 0,
+                fontSize: 20,
+                fontName: "Menlo-Regular",
+                runs: [{
+                  text: "<a>追加</a>",
+                  fontSize: 20,
+                  fontName: "Menlo-Regular",
+                  color: "#000000",
+                }],
+              },
+              {
+                align: "left",
+                lineHeight: 1.2,
+                lineSpacing: { mode: 0, amount: 1.2 },
+                spaceBefore: 0,
+                spaceAfter: 0,
+                fontSize: 20,
+                fontName: "Menlo-Regular",
+                runs: [{
+                  text: "</body>",
+                  fontSize: 20,
+                  fontName: "Menlo-Regular",
+                  color: "#000000",
+                }],
+              },
+            ],
+          },
+          // 3. 非対称 padding + geomHeight>0 での中央・下端配置
+          {
+            id: "text-asym-middle",
+            kind: "text",
+            zIndex: 2,
+            x: 1100,
+            y: 200,
+            resolvedX: 1100,
+            resolvedY: 200,
+            width: 300,
+            height: 120,
+            geomWidth: 0,
+            geomHeight: 120,
+            hasExplicitBox: false,
+            align: "left",
+            verticalAlign: "middle",
+            padding: { top: 20, right: 0, bottom: 0, left: 0 },
+            paragraphs: [{
+              align: "left",
+              lineHeight: 1.0,
+              lineSpacing: { mode: 0, amount: 1.0 },
+              spaceBefore: 0,
+              spaceAfter: 0,
+              fontSize: 40,
+              fontName: "HiraginoSans-W3",
+              runs: [{ text: "中央", fontSize: 40, fontName: "HiraginoSans-W3", color: "#000000" }],
+            }],
+          },
+        ],
+      }],
+    };
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    const p1 = ops.find((o) => o.type === "fillText" && o.text === "第一段落");
+    const p2a = ops.find((o) => o.type === "fillText" && o.text === "第二段落");
+    const p2b = ops.find((o) => o.type === "fillText" && o.text === "折返し行");
+    assert.ok(p1 && p2a && p2b);
+    // 第一段落 (y=100, pad.top=4, 40px Hiragino mult=1.0 -> ascent=34): baseline = 138
+    assert.equal(Math.round(p1.y), 138);
+    // 第一段落 lineHeight = 40*1.0 + 40*0.5 = 60, spaceBefore=20, 第二段落 extraAboveBaseline = 40*0.2 = 8
+    // p2a baseline = 104 + 60 + 20 + 34 + 8 = 226
+    assert.equal(Math.round(p2a.y), 226);
+    // ソフト改行 (\u2028) は段落間余白を入れず 第二段落 lineHeight = 40*1.2 + 20 = 68 だけ進む
+    assert.equal(Math.round(p2b.y - p2a.y), 68);
+
+    // Menlo ASCII (1.19*1.2 = 1.428 -> 28.56px) と空行 (28.56px) と Menlo+CJK (28.56 + 9.4 = 37.96px < 1.92*20)
+    const tblOp = ops.find((o) => o.type === "fillText" && o.text === "<table>");
+    const addOp = ops.find((o) => o.type === "fillText" && o.text === "<a>追加</a>");
+    const bodyOp = ops.find((o) => o.type === "fillText" && o.text === "</body>");
+    assert.ok(tblOp && addOp && bodyOp);
+    const gapOverBlank = addOp.y - tblOp.y;
+    const cjkStep = bodyOp.y - addOp.y;
+    assert.ok(gapOverBlank > 55 && gapOverBlank < 59, `expected ~57.12, got ${gapOverBlank}`);
+    assert.ok(cjkStep > 36 && cjkStep < 39, `expected ~37.96, got ${cjkStep}`);
+
+    // geomWidth===0, geomHeight===120, pad.top=20, pad.bottom=0 -> contentH=100 内に 40px 文字が中央配置
+    const midOp = ops.find((o) => o.type === "fillText" && o.text === "中央");
+    assert.ok(midOp);
+    // startY = 200 + 20 + (100 - 40)/2 = 250 -> baseline = 250 + 34 = 284
+    assert.equal(Math.round(midOp.y), 284);
   } finally {
     globalThis.OffscreenCanvas = originalOffscreen;
   }
