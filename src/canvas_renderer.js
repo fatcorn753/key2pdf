@@ -10,13 +10,19 @@
   const MONO_FONT_STACK =
     '"Menlo", "Monaco", "SFMono-Regular", "Consolas", "Noto Sans Mono CJK JP", monospace';
 
+  function isMonoFont(fontName) {
+    return /menlo|monaco|courier|consolas|mono/i.test(String(fontName || ""));
+  }
+
+  function hasCjkChars(text) {
+    return /[\u3000-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/.test(String(text || ""));
+  }
+
   function buildFont(run) {
     const fontSize = Math.max(10, Number(run?.fontSize) || 22);
     const italic = run?.italic ? "italic " : "";
     const bold = run?.bold ? "700 " : "";
-    const family = /menlo|monaco|courier|consolas|mono/i.test(String(run?.fontName || ""))
-      ? MONO_FONT_STACK
-      : SANS_FONT_STACK;
+    const family = isMonoFont(run?.fontName) ? MONO_FONT_STACK : SANS_FONT_STACK;
     return `${italic}${bold}${fontSize}px ${family}`;
   }
 
@@ -48,8 +54,8 @@
 
   function drawArrowHead(ctx, tipX, tipY, dirAngleRad, lineEnd, strokeColor, strokeWidth) {
     if (!lineEnd) return;
-    const size = Math.max(14, (Number(strokeWidth) || 3) * 3.2);
-    const halfWidth = size * 0.48;
+    const size = Math.max(13, (Number(strokeWidth) || 3) * 4.2);
+    const halfWidth = size * 0.42;
     ctx.save();
     ctx.translate(tipX, tipY);
     ctx.rotate(dirAngleRad);
@@ -69,7 +75,7 @@
     ctx.restore();
   }
 
-  function isPointInsideBox(px, py, box, margin = 2) {
+  function isPointInsideBox(px, py, box, margin = 1.5) {
     if (!box) return false;
     return (
       px >= box.x - margin &&
@@ -79,16 +85,77 @@
     );
   }
 
-  function evaluatePolylineOrQuad(points, originX, originY) {
+  function getBoxCenter(box) {
+    return box
+      ? {
+        x: Number(box.x || 0) + Number(box.width || 0) / 2,
+        y: Number(box.y || 0) + Number(box.height || 0) / 2,
+      }
+      : null;
+  }
+
+  function recalibrateMovedHandle(p0Old, p1Old, p2Old, p0New, p2New) {
+    const v1x = p2Old.x - p0Old.x;
+    const v1y = p2Old.y - p0Old.y;
+    const L1 = Math.hypot(v1x, v1y);
+    const v2x = p2New.x - p0New.x;
+    const v2y = p2New.y - p0New.y;
+    const L2 = Math.hypot(v2x, v2y);
+    if (L1 < 1e-3 || L2 < 1e-3) return p1Old;
+
+    const u1x = v1x / L1;
+    const u1y = v1y / L1;
+    const n1x = -u1y;
+    const n1y = u1x;
+    const m1x = (p0Old.x + p2Old.x) / 2;
+    const m1y = (p0Old.y + p2Old.y) / 2;
+    const dx = p1Old.x - m1x;
+    const dy = p1Old.y - m1y;
+    const along = dx * u1x + dy * u1y;
+    const perp = dx * n1x + dy * n1y;
+
+    const u2x = v2x / L2;
+    const u2y = v2y / L2;
+    const n2x = -u2y;
+    const n2y = u2x;
+    const m2x = (p0New.x + p2New.x) / 2;
+    const m2y = (p0New.y + p2New.y) / 2;
+    const scaledAlong = (along / L1) * L2;
+    return {
+      x: m2x + scaledAlong * u2x + perp * n2x,
+      y: m2y + scaledAlong * u2y + perp * n2y,
+    };
+  }
+
+  function evaluatePolylineOrQuad(points, originX, originY, fromBounds = null, toBounds = null) {
     if (points.length === 3) {
-      const p0 = { x: originX + points[0].x, y: originY + points[0].y };
-      const p1 = { x: originX + points[1].x, y: originY + points[1].y };
-      const p2 = { x: originX + points[2].x, y: originY + points[2].y };
+      const p0Old = { x: originX + points[0].x, y: originY + points[0].y };
+      const p1Old = { x: originX + points[1].x, y: originY + points[1].y };
+      const p2Old = { x: originX + points[2].x, y: originY + points[2].y };
+
+      const fromCenter = getBoxCenter(fromBounds);
+      const toCenter = getBoxCenter(toBounds);
+      const p0 = fromCenter && Math.hypot(fromCenter.x - p0Old.x, fromCenter.y - p0Old.y) > 5
+        ? fromCenter
+        : p0Old;
+      const p2 = toCenter && Math.hypot(toCenter.x - p2Old.x, toCenter.y - p2Old.y) > 5
+        ? toCenter
+        : p2Old;
+      const p1 = p0 !== p0Old || p2 !== p2Old
+        ? recalibrateMovedHandle(p0Old, p1Old, p2Old, p0, p2)
+        : p1Old;
+
+      // Keynote の 3 点接続線では中央点 p1 が曲線上の t=0.5 通過点 B(0.5) を表すため、
+      // 二次ベジェ制御点 C = 2*p1 - 0.5*(p0 + p2) へ変換して評価する
+      const ctrl = {
+        x: 2 * p1.x - 0.5 * (p0.x + p2.x),
+        y: 2 * p1.y - 0.5 * (p0.y + p2.y),
+      };
       return (t) => {
         const omt = 1 - t;
         return {
-          x: omt * omt * p0.x + 2 * omt * t * p1.x + t * t * p2.x,
-          y: omt * omt * p0.y + 2 * omt * t * p1.y + t * t * p2.y,
+          x: omt * omt * p0.x + 2 * omt * t * ctrl.x + t * t * p2.x,
+          y: omt * omt * p0.y + 2 * omt * t * ctrl.y + t * t * p2.y,
         };
       };
     }
@@ -108,14 +175,14 @@
     const style = item.shapeStyle || {};
     const strokeWidth = Math.max(1.5, Number(style.strokeWidth) || 3);
     const strokeColor = style.strokeColor || "#000000";
-    const evalPt = evaluatePolylineOrQuad(pts, item.x, item.y);
+    const evalPt = evaluatePolylineOrQuad(pts, item.x, item.y, item.fromBounds, item.toBounds);
 
-    const steps = 160;
+    const steps = 240;
     let startIdx = 0;
     if (item.fromBounds) {
       while (startIdx < steps) {
         const pt = evalPt(startIdx / steps);
-        if (!isPointInsideBox(pt.x, pt.y, item.fromBounds, 2)) break;
+        if (!isPointInsideBox(pt.x, pt.y, item.fromBounds, 1.5)) break;
         startIdx++;
       }
     }
@@ -123,7 +190,7 @@
     if (item.toBounds) {
       while (endIdx > startIdx) {
         const pt = evalPt(endIdx / steps);
-        if (!isPointInsideBox(pt.x, pt.y, item.toBounds, 2)) break;
+        if (!isPointInsideBox(pt.x, pt.y, item.toBounds, 1.5)) break;
         endIdx--;
       }
     }
@@ -156,13 +223,13 @@
 
     if (style.tailLineEnd) {
       const p0 = sampled[0];
-      const pNext = sampled[Math.min(3, sampled.length - 1)];
+      const pNext = sampled[Math.min(5, sampled.length - 1)];
       const angle = Math.atan2(p0.y - pNext.y, p0.x - pNext.x);
       drawArrowHead(ctx, p0.x, p0.y, angle, style.tailLineEnd, strokeColor, strokeWidth);
     }
     if (style.headLineEnd) {
       const pEnd = sampled[sampled.length - 1];
-      const pPrev = sampled[Math.max(0, sampled.length - 4)];
+      const pPrev = sampled[Math.max(0, sampled.length - 6)];
       const angle = Math.atan2(pEnd.y - pPrev.y, pEnd.x - pPrev.x);
       drawArrowHead(ctx, pEnd.x, pEnd.y, angle, style.headLineEnd, strokeColor, strokeWidth);
     }
@@ -253,7 +320,37 @@
     ctx.restore();
   }
 
-  function drawTableItem(ctx, table) {
+  function measureFontAscent(ctx, font, fontSize) {
+    ctx.font = font;
+    const m = ctx.measureText("あMg");
+    if (Number.isFinite(m?.fontBoundingBoxAscent) && m.fontBoundingBoxAscent > 0) {
+      return m.fontBoundingBoxAscent;
+    }
+    if (Number.isFinite(m?.actualBoundingBoxAscent) && m.actualBoundingBoxAscent > 0) {
+      return m.actualBoundingBoxAscent;
+    }
+    return fontSize * 0.85;
+  }
+
+  function collectCharEntries(ctx, font, text, totalWidth, charCache) {
+    const chars = Array.from(String(text || ""));
+    if (chars.length === 0) return [];
+    ctx.font = font;
+    const rawWidths = chars.map((ch) => {
+      const key = `${font}\0${ch}`;
+      let w = charCache.get(key);
+      if (w === undefined) {
+        w = Number(ctx.measureText(ch).width) || 0;
+        charCache.set(key, w);
+      }
+      return w;
+    });
+    const rawSum = rawWidths.reduce((s, w) => s + w, 0);
+    const scale = rawSum > 0 && totalWidth > 0 ? totalWidth / rawSum : 1;
+    return chars.map((ch, idx) => ({ ch, width: rawWidths[idx] * scale }));
+  }
+
+  function drawTableItem(ctx, table, textLines = null, charCache = new Map()) {
     const rows = table.rows || [];
     if (rows.length === 0) return;
 
@@ -290,10 +387,30 @@
           typeof rawCell === "object" && rawCell !== null ? rawCell.text || "" : rawCell || "",
         ).replace(/\uFFFC/g, "").trim();
         if (cellText) {
+          const cellFont = `${isHeader ? "600 " : ""}${fontSize}px ${SANS_FONT_STACK}`;
           ctx.fillStyle = "#0f172a";
-          ctx.font = `${isHeader ? "600 " : ""}${fontSize}px ${SANS_FONT_STACK}`;
+          ctx.font = cellFont;
           ctx.textAlign = "center";
-          ctx.fillText(cellText, curX + cw / 2, curY + rh / 2, Math.max(8, cw - 16));
+          const maxCellW = Math.max(8, cw - 16);
+          ctx.fillText(cellText, curX + cw / 2, curY + rh / 2, maxCellW);
+          if (textLines) {
+            const measuredW = Number(ctx.measureText(cellText).width) || 0;
+            const drawnW = Math.min(measuredW, maxCellW);
+            const cellX = curX + (cw - drawnW) / 2;
+            const baselineY = curY + rh / 2 + fontSize * 0.35;
+            textLines.push({
+              x: cellX,
+              y: baselineY,
+              fontSize,
+              runs: [{
+                text: cellText,
+                fontSize,
+                isMono: false,
+                width: drawnW,
+                chars: collectCharEntries(ctx, cellFont, cellText, drawnW, charCache),
+              }],
+            });
+          }
         }
         curX += cw;
       }
@@ -373,7 +490,7 @@
     return total;
   }
 
-  function drawRichTextItem(ctx, block, sceneW, _sceneH) {
+  function drawRichTextItem(ctx, block, sceneW, _sceneH, textLines = null, charCache = new Map()) {
     const pad = block.padding || { top: 4, right: 4, bottom: 4, left: 4 };
     const align = block.align || "left";
     const paragraphs = block.paragraphs?.length ? block.paragraphs : [{
@@ -434,17 +551,18 @@
           })),
         }
         : para;
-      const hasMono = (scaledPara.runs || []).some((r) =>
-        /menlo|monaco|courier|consolas|mono/i.test(String(r?.fontName || ""))
-      );
+      const hasMono = (scaledPara.runs || []).some((r) => isMonoFont(r?.fontName));
       const rawLh = Number.isFinite(para.lineHeight) && para.lineHeight >= 1.0
         ? para.lineHeight
         : 1.25;
-      // 等幅フォント (Menlo等) は Keynote/CoreText の行メトリクス比 (~1.18) を掛けて再現する
-      const lhMult = hasMono ? rawLh * 1.18 : rawLh;
       const lines = wrapStyledParagraph(ctx, scaledPara, wrapWidth);
       for (const line of lines) {
-        const lineHeightPx = line.maxFontSize * lhMult;
+        const lineText = (line.runs || []).map((r) => r.text || "").join("");
+        // CoreText 実測メトリクス:
+        // Menlo 等幅は ASCII 行 (~1.164) と和文混在フォールバック行 (~1.64) で行送りが異なる
+        // Hiragino Sans 等プロポーショナル和文は ~1.28 倍の行送りを持つ
+        const metricFactor = hasMono ? (hasCjkChars(lineText) ? 1.64 : 1.164) : 1.28;
+        const lineHeightPx = line.maxFontSize * rawLh * metricFactor;
         wrappedLines.push({
           ...line,
           align: para.align || align,
@@ -455,29 +573,11 @@
 
     if (wrappedLines.length === 0) return;
 
-    // CoreText メトリクス由来の Keynote naturalHeight に合わせて行送りピッチを補正する
     const lastLineFs = wrappedLines[wrappedLines.length - 1]?.maxFontSize || 24;
-    const rawBodyPitchSum = wrappedLines.slice(0, -1).reduce((s, l) => s + l.lineHeightPx, 0);
-    const availableNatH = Number(block.naturalHeight) > 0
-      ? Math.max(0, Number(block.naturalHeight) - pad.top - pad.bottom)
-      : 0;
-    if (
-      wrappedLines.length > 1 &&
-      rawBodyPitchSum > 0 &&
-      availableNatH > (rawBodyPitchSum + lastLineFs) * 1.02 &&
-      availableNatH <= (rawBodyPitchSum + lastLineFs) * 1.35
-    ) {
-      const yScale = (availableNatH - lastLineFs) / rawBodyPitchSum;
-      for (let i = 0; i < wrappedLines.length - 1; i++) {
-        wrappedLines[i].lineHeightPx *= yScale;
-      }
-    }
-
-    const totalTextHeight = wrappedLines.reduce((sum, l) => sum + l.lineHeightPx, 0);
+    const visualTextHeight = wrappedLines.slice(0, -1).reduce((s, l) => s + l.lineHeightPx, 0) +
+      lastLineFs * 1.22;
     const maxLineW = Math.max(0, ...wrappedLines.map((l) => l.width));
-    const effectiveW = isAutoWidthBox
-      ? Math.max(Number(block.naturalWidth) || 0, maxLineW + pad.left + pad.right)
-      : rawW;
+    const effectiveW = isAutoWidthBox ? maxLineW + pad.left + pad.right : rawW;
     const effectiveLeft = isAutoWidthBox && align === "center"
       ? block.x - effectiveW / 2
       : isAutoWidthBox && align === "right"
@@ -489,17 +589,17 @@
     let startY = boxTop + pad.top;
     if (block.hasExplicitBox) {
       if (block.verticalAlign === "middle") {
-        startY = boxTop + Math.max(pad.top, (rawH - totalTextHeight) / 2);
+        startY = boxTop + Math.max(pad.top, (rawH - visualTextHeight) / 2);
       } else if (block.verticalAlign === "bottom") {
-        startY = boxTop + Math.max(pad.top, rawH - pad.bottom - totalTextHeight);
+        startY = boxTop + Math.max(pad.top, rawH - pad.bottom - visualTextHeight);
       }
     } else if (block.geomHeight === 0 && Number(block.naturalHeight) === 0) {
-      if (block.verticalAlign === "middle") startY = block.y - totalTextHeight / 2;
-      else if (block.verticalAlign === "bottom") startY = block.y - totalTextHeight;
+      if (block.verticalAlign === "middle") startY = block.y - visualTextHeight / 2;
+      else if (block.verticalAlign === "bottom") startY = block.y - visualTextHeight;
     } else if (block.verticalAlign === "middle") {
-      startY = block.y - totalTextHeight / 2;
+      startY = block.y - visualTextHeight / 2;
     } else if (block.verticalAlign === "bottom") {
-      startY = block.y - totalTextHeight + pad.top;
+      startY = block.y - visualTextHeight + pad.top;
     }
 
     ctx.save();
@@ -509,21 +609,21 @@
       ctx.clip();
     }
 
-    // 自動幅テキストボックス自体の背景塗り/枠線 (薄紫・薄緑ラベル等) を文字実幅に合わせて描画
+    // 自動幅/自動高さテキストボックス自体の背景塗り/枠線 (薄紫・薄緑ラベル等) を文字実寸に合わせて描画
     if (block.boxShapeStyle) {
       const bs = block.boxShapeStyle;
-      const boxH = Math.max(
-        Number(block.naturalHeight) || 0,
-        totalTextHeight + pad.top + pad.bottom,
-      );
+      const boxW = isAutoWidthBox ? effectiveW : rawW;
+      const boxH = Number(block.geomHeight) === 0
+        ? visualTextHeight + pad.top + pad.bottom
+        : Math.max(Number(block.naturalHeight) || 0, visualTextHeight + pad.top + pad.bottom);
       if (bs.fillColor) {
         ctx.fillStyle = bs.fillColor;
-        ctx.fillRect(effectiveLeft, startY - pad.top, effectiveW, boxH);
+        ctx.fillRect(effectiveLeft, startY - pad.top, boxW, boxH);
       }
       if (Number(bs.strokeWidth) > 0 && bs.strokeColor) {
         ctx.strokeStyle = bs.strokeColor;
         ctx.lineWidth = Number(bs.strokeWidth);
-        ctx.strokeRect(effectiveLeft, startY - pad.top, effectiveW, boxH);
+        ctx.strokeRect(effectiveLeft, startY - pad.top, boxW, boxH);
       }
     }
 
@@ -541,6 +641,10 @@
         curX = effectiveLeft + pad.left + contentW - line.width;
       }
 
+      const lineStartX = curX;
+      const pdfRuns = [];
+      let lineAscent = 0;
+
       for (const run of line.runs) {
         if (!run.text) continue;
         if (run.backgroundColor) {
@@ -553,6 +657,17 @@
         ctx.fillText(run.text, curX, curY);
 
         const fs = Math.max(10, Number(run.fontSize) || 20);
+        if (textLines && run.text.length > 0) {
+          lineAscent = Math.max(lineAscent, measureFontAscent(ctx, run.font, fs));
+          pdfRuns.push({
+            text: run.text,
+            fontSize: fs,
+            isMono: isMonoFont(run.fontName),
+            width: run.width,
+            chars: collectCharEntries(ctx, run.font, run.text, run.width, charCache),
+          });
+        }
+
         if (run.underline) {
           ctx.strokeStyle = fillColor;
           ctx.lineWidth = Math.max(1, fs * 0.06);
@@ -570,6 +685,15 @@
           ctx.stroke();
         }
         curX += run.width;
+      }
+
+      if (textLines && pdfRuns.some((r) => r.text.trim().length > 0)) {
+        textLines.push({
+          x: lineStartX,
+          y: curY + (lineAscent || line.maxFontSize * 0.85),
+          fontSize: pdfRuns[0].fontSize,
+          runs: pdfRuns,
+        });
       }
       curY += line.lineHeightPx;
     }
@@ -674,7 +798,7 @@
 
           ctx.save();
           ctx.scale(scale, scale);
-          await CanvasRenderer.#drawScene(ctx, scene, sceneW, sceneH, zipReader);
+          const textLines = await CanvasRenderer.#drawScene(ctx, scene, sceneW, sceneH, zipReader);
           ctx.restore();
 
           const jpegBytes = await CanvasRenderer.#encodeJpeg(canvas, jpegQuality);
@@ -686,6 +810,9 @@
               pixelHeight,
               pageWidthPt: sceneW * 0.5,
               pageHeightPt: sceneH * 0.5,
+              sceneWidth: sceneW,
+              sceneHeight: sceneH,
+              textLines,
             },
           };
         } catch (err) {
@@ -705,6 +832,8 @@
       ctx.fillStyle = "#ffffff";
       ctx.fillRect(0, 0, sceneW, sceneH);
 
+      const textLines = [];
+      const charCache = new Map();
       const items = [...(scene.items || [])].sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0));
       for (const item of items) {
         try {
@@ -713,18 +842,19 @@
           } else if (item.kind === "chart") {
             CanvasRenderer.#drawChart(ctx, item);
           } else if (item.kind === "table") {
-            drawTableItem(ctx, item);
+            drawTableItem(ctx, item, textLines, charCache);
           } else if (item.kind === "connection") {
             drawConnectionItem(ctx, item);
           } else if (item.kind === "shape") {
             drawShapeItem(ctx, item);
           } else if (item.kind === "text") {
-            drawRichTextItem(ctx, item, sceneW, sceneH);
+            drawRichTextItem(ctx, item, sceneW, sceneH, textLines, charCache);
           }
         } catch {
           // 個別要素のエラーでページ全体の描画を中断しない
         }
       }
+      return textLines;
     }
 
     static async #drawImage(ctx, obj, zipReader) {

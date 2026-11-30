@@ -369,6 +369,7 @@ Deno.test("RichKeynoteExtractor: GroupArchive・ConnectionLine・文字ラン・
     // ラン単位装飾 (object なしリセット境界で修飾が解除される)
     const hlItem = items.find((i) => i.id === "text-hlText");
     assert.equal(hlItem.width, 400);
+    assert.equal(hlItem.hasExplicitBox, false);
     assert.equal(hlItem.paragraphs[0].runs.length, 4);
     assert.equal(hlItem.paragraphs[0].runs[1].strikethru, true);
     assert.equal(hlItem.paragraphs[0].runs[2].backgroundColor, "rgba(230, 242, 230, 1)");
@@ -376,7 +377,7 @@ Deno.test("RichKeynoteExtractor: GroupArchive・ConnectionLine・文字ラン・
     assert.equal(hlItem.paragraphs[0].runs[3].backgroundColor, null);
     assert.equal(hlItem.paragraphs[0].runs[3].strikethru, false);
 
-    // Canvas 描画 + PDF 化検証
+    // Canvas 描画 + PDF 化 + 透明テキスト層検証
     const pdfRes = await CanvasRenderer.renderDocumentToPdf(doc);
     assert.equal(pdfRes.ok, true);
     assert.equal(pdfRes.pageCount, 1);
@@ -385,8 +386,102 @@ Deno.test("RichKeynoteExtractor: GroupArchive・ConnectionLine・文字ラン・
       ops.some((o) => o.type === "fillRect" && o.fillStyle === "rgba(230, 242, 230, 1)"),
       true,
     );
+    const pdfLatin1 = new TextDecoder("latin1").decode(pdfRes.pdfBytes);
+    assert.equal(pdfLatin1.includes("\n3 Tr\n"), true);
+    assert.equal(pdfLatin1.includes("/ToUnicode"), true);
+    assert.equal(pdfLatin1.includes("/CIDToGIDMap"), true);
+    assert.equal(pdfLatin1.includes("<901A>"), true); // "通" (U+901A)
   } finally {
     globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("CanvasRenderer: 明示ボックス中央配置と移動済み接続線カーブ再計算", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const doc = {
+      scenes: [{
+        width: 1920,
+        height: 1080,
+        items: [
+          {
+            id: "box-1",
+            kind: "shape",
+            zIndex: 0,
+            x: 100,
+            y: 240,
+            width: 220,
+            height: 100,
+            shapeStyle: { strokeWidth: 3, strokeColor: "rgba(0,0,0,1)", fillColor: null },
+          },
+          {
+            id: "text-box-1",
+            kind: "text",
+            zIndex: 1,
+            x: 100,
+            y: 240,
+            resolvedX: 100,
+            resolvedY: 240,
+            width: 220,
+            height: 100,
+            geomWidth: 220,
+            geomHeight: 100,
+            hasExplicitBox: true,
+            naturalWidth: 220,
+            naturalHeight: 100,
+            align: "center",
+            verticalAlign: "middle",
+            padding: { top: 4, right: 4, bottom: 4, left: 4 },
+            paragraphs: [{
+              align: "center",
+              lineHeight: 1.2,
+              runs: [{ text: "一覧", fontSize: 32, color: "rgba(0,0,0,1)" }],
+            }],
+          },
+          {
+            id: "conn-moved",
+            kind: "connection",
+            zIndex: 2,
+            x: 180,
+            y: 340,
+            width: 400,
+            height: 500,
+            fromBounds: { x: 820, y: 890, width: 220, height: 100 },
+            toBounds: { x: 100, y: 240, width: 220, height: 100 },
+            pathInfo: {
+              elements: [
+                { type: 1, points: [{ x: 520, y: 600 }] }, // 旧 fromCenter=(700,940) -> 移動後は (930,940)
+                { type: 2, points: [{ x: 60, y: 360 }] },
+                { type: 2, points: [{ x: 30, y: -50 }] },
+              ],
+            },
+            shapeStyle: {
+              strokeWidth: 4,
+              strokeColor: "rgba(0,0,0,1)",
+              headLineEnd: { identifier: "arrow", isFilled: true },
+            },
+          },
+        ],
+      }],
+    };
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    const textOp = ops.find((o) => o.type === "fillText" && o.text === "一覧");
+    assert.ok(textOp);
+    // 明示ボックス (y=240, h=100) 内の中央付近に描画される（上辺 y=240 に張り付かない）
+    assert.equal(textOp.y > 260 && textOp.y < 290, true);
+
+    // 移動後の接続元ボックス左端 (x=820) 付近から線が始まっている
+    const moveOp = ops.find((o) => o.type === "moveTo");
+    assert.ok(moveOp);
+    assert.equal(moveOp.x > 780 && moveOp.x <= 822, true);
+  } finally {
     globalThis.OffscreenCanvas = originalOffscreen;
   }
 });

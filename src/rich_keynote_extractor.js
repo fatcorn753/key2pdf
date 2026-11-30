@@ -325,10 +325,12 @@
 
       if (slice === "\n") {
         const pStyle = currentParaStyle ||
-          resolveCharParaStyle(un, findStyleIdAt(paraEntries, start) || baseParaId);
+          resolveCharParaStyle(un, findParaStyleIdAt(paraEntries, start) || baseParaId);
         paragraphs.push({
           align: pStyle.align || baseStyle.align || "left",
           lineHeight: pStyle.lineHeight || baseStyle.lineHeight || 1.2,
+          spaceBefore: Number(pStyle.spaceBefore || 0),
+          spaceAfter: Number(pStyle.spaceAfter || 0),
           runs: currentRuns,
         });
         currentRuns = [];
@@ -336,7 +338,7 @@
         continue;
       }
 
-      const pId = findStyleIdAt(paraEntries, start) || baseParaId;
+      const pId = findParaStyleIdAt(paraEntries, start) || baseParaId;
       const cId = findStyleIdAt(charEntries, start);
       const pResolved = resolveCharParaStyle(un, pId);
       const cResolved = cId ? resolveCharParaStyle(un, cId) : {};
@@ -369,6 +371,8 @@
       paragraphs.push({
         align: pStyle.align || baseStyle.align || "left",
         lineHeight: pStyle.lineHeight || baseStyle.lineHeight || 1.2,
+        spaceBefore: Number(pStyle.spaceBefore || 0),
+        spaceAfter: Number(pStyle.spaceAfter || 0),
         runs: currentRuns,
       });
     }
@@ -399,6 +403,19 @@
       if (entry.index <= charIndex) {
         // object 未設定エントリは「文字ラン修飾をデフォルトに戻す」境界を表すため undefined のまま上書きする
         found = entry.id;
+      } else {
+        break;
+      }
+    }
+    return found;
+  }
+
+  function findParaStyleIdAt(sortedEntries, charIndex) {
+    let found;
+    for (const entry of sortedEntries) {
+      if (entry.index <= charIndex) {
+        // 段落テーブルで object 未設定のエントリは直前の段落スタイルを引き継ぐ
+        if (entry.id !== undefined) found = entry.id;
       } else {
         break;
       }
@@ -723,7 +740,9 @@
             });
           }
 
-          const isAutoSizedShapeText = Boolean(richText) && geomW === 0 && !hasExplicitZeroLine;
+          const hasExplicitBox = geomW > 0 && geomH > 0;
+          const isAutoSizedShapeText = Boolean(richText) && (geomW === 0 || geomH === 0) &&
+            !hasExplicitZeroLine;
 
           if (hasVisibleShape && !isAutoSizedShapeText) {
             items.push({
@@ -754,6 +773,7 @@
               height: resolvedH,
               geomWidth: geomW,
               geomHeight: geomH,
+              hasExplicitBox,
               naturalWidth: natW,
               naturalHeight: natH,
               angle: pos.angleDeg,
