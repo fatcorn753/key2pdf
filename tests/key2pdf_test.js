@@ -26,7 +26,9 @@ function createSpyCanvasClass() {
         globalAlpha: 1,
         save() {},
         restore() {},
-        scale() {},
+        scale(sx, sy) {
+          ops.push({ type: "scale", sx, sy });
+        },
         translate() {},
         rotate(rad) {
           ops.push({ type: "rotate", rad });
@@ -39,6 +41,46 @@ function createSpyCanvasClass() {
         },
         lineTo(x, y) {
           ops.push({ type: "lineTo", x, y });
+        },
+        quadraticCurveTo(cpx, cpy, x, y) {
+          ops.push({ type: "quadraticCurveTo", cpx, cpy, x, y });
+        },
+        bezierCurveTo(cp1x, cp1y, cp2x, cp2y, x, y) {
+          ops.push({ type: "bezierCurveTo", cp1x, cp1y, cp2x, cp2y, x, y });
+        },
+        createLinearGradient(x0, y0, x1, y1) {
+          const stops = [];
+          const grad = {
+            _type: "linear",
+            x0,
+            y0,
+            x1,
+            y1,
+            stops,
+            addColorStop(offset, color) {
+              stops.push({ offset, color });
+            },
+          };
+          ops.push({ type: "createLinearGradient", x0, y0, x1, y1 });
+          return grad;
+        },
+        createRadialGradient(x0, y0, r0, x1, y1, r1) {
+          const stops = [];
+          const grad = {
+            _type: "radial",
+            x0,
+            y0,
+            r0,
+            x1,
+            y1,
+            r1,
+            stops,
+            addColorStop(offset, color) {
+              stops.push({ offset, color });
+            },
+          };
+          ops.push({ type: "createRadialGradient", x0, y0, r0, x1, y1, r1 });
+          return grad;
         },
         rect(x, y, w, h) {
           ops.push({ type: "rect", x, y, w, h });
@@ -1049,4 +1091,331 @@ Deno.test("Key2Pdf.renderKeyToPdf: 空入力時は empty_input を返す", async
   const res = await Key2Pdf.renderKeyToPdf(new Uint8Array(0));
   assert.equal(res.ok, false);
   assert.equal(res.reason, "empty_input");
+});
+
+Deno.test("RichKeynoteExtractor: ベジェ/角丸図形・グラデーション・スライド背景・マスター要素・非表示除外・リスト記号を抽出する", async () => {
+  const originalParser = globalThis.ManabaExtIworkParser;
+
+  const objects = new Map([
+    ["doc", {
+      messages: [{
+        info: { type: 2 },
+        data: {
+          size: { width: 1280, height: 720 },
+          slideTree: { slides: [{ identifier: "n1" }, { identifier: "nHidden" }] },
+        },
+      }],
+    }],
+    ["nHidden", {
+      messages: [{ info: { type: 4 }, data: { isHidden: true, slide: { identifier: "sHidden" } } }],
+    }],
+    ["sHidden", { messages: [{ info: { type: 5 }, data: { drawablesZOrder: [] } }] }],
+    ["n1", {
+      messages: [{ info: { type: 4 }, data: { isHidden: false, slide: { identifier: "s1" } } }],
+    }],
+    ["masterStyle", {
+      messages: [{
+        info: { type: 9 },
+        data: {
+          slideProperties: {
+            fill: { color: { r: 0.1, g: 0.15, b: 0.25, a: 1 } },
+          },
+        },
+      }],
+    }],
+    ["master1", {
+      messages: [{
+        info: { type: 5 },
+        data: {
+          style: { identifier: "masterStyle" },
+          titlePlaceholder: { identifier: "masterTitlePh" },
+          drawablesZOrder: [{ identifier: "masterTitlePh" }, { identifier: "masterBadge" }],
+        },
+      }],
+    }],
+    ["masterTitlePh", {
+      messages: [{
+        info: { type: 7 },
+        data: {
+          super: { geometry: { position: { x: 50, y: 40 }, size: { width: 400, height: 60 } } },
+        },
+      }],
+    }],
+    ["masterBadge", {
+      messages: [{
+        info: { type: 2011 },
+        data: {
+          super: {
+            super: { geometry: { position: { x: 20, y: 20 }, size: { width: 80, height: 80 } } },
+            style: { identifier: "gradShapeStyle" },
+            pathsource: {
+              scalarPathSource: { type: 0, scalar: 16, naturalSize: { width: 80, height: 80 } },
+            },
+          },
+        },
+      }],
+    }],
+    ["gradShapeStyle", {
+      messages: [{
+        info: { type: 2025 },
+        data: {
+          shapeProperties: {
+            fill: {
+              gradient: {
+                type: 0,
+                anglegradient: { gradientangle: 0 },
+                stops: [
+                  { fraction: 0, color: { r: 0.2, g: 0.4, b: 0.9, a: 1 } },
+                  { fraction: 1, color: { r: 0.1, g: 0.8, b: 0.6, a: 1 } },
+                ],
+              },
+            },
+          },
+        },
+      }],
+    }],
+    ["bezierShape", {
+      messages: [{
+        info: { type: 2011 },
+        data: {
+          super: {
+            super: {
+              geometry: { position: { x: 200, y: 100 }, size: { width: 120, height: 120 } },
+            },
+            style: { identifier: "bezierStyle" },
+            pathsource: {
+              horizontalFlip: true,
+              bezierPathSource: {
+                naturalSize: { width: 100, height: 100 },
+                path: {
+                  elements: [
+                    { type: 1, points: [{ x: 0, y: 0 }] },
+                    {
+                      type: 4,
+                      points: [{ x: 50, y: 0 }, { x: 100, y: 50 }, { x: 100, y: 100 }],
+                    },
+                    { type: 5, points: [] },
+                  ],
+                },
+              },
+            },
+          },
+        },
+      }],
+    }],
+    ["bezierStyle", {
+      messages: [{
+        info: { type: 2025 },
+        data: {
+          shapeProperties: {
+            fill: { color: { r: 0.9, g: 0.2, b: 0.2, a: 1 } },
+          },
+        },
+      }],
+    }],
+    ["listStyleNum", {
+      messages: [{
+        info: { type: 2023 },
+        data: {
+          labelTypes: [3],
+          numberTypes: [0],
+          indents: [24],
+          textIndents: [24],
+        },
+      }],
+    }],
+    ["listTextStorage", {
+      messages: [{
+        info: { type: 2001 },
+        data: {
+          text: ["項目A\n項目B"],
+          tableParaStyle: { entries: [{ characterIndex: 0, object: { identifier: "whitePara" } }] },
+          tableListStyle: {
+            entries: [{ characterIndex: 0, object: { identifier: "listStyleNum" } }],
+          },
+          tableParaData: { entries: [{ characterIndex: 0, first: 0 }] },
+        },
+      }],
+    }],
+    ["whitePara", {
+      messages: [{
+        info: { type: 2022 },
+        data: {
+          charProperties: {
+            fontSize: 28,
+            fontColor: { r: 1, g: 1, b: 1, a: 1 },
+          },
+        },
+      }],
+    }],
+    ["listBox", {
+      messages: [{
+        info: { type: 3004 },
+        data: {
+          isTextBox: true,
+          super: { geometry: { position: { x: 100, y: 300 }, size: { width: 500, height: 150 } } },
+          ownedStorage: { identifier: "listTextStorage" },
+        },
+      }],
+    }],
+    ["s1", {
+      messages: [{
+        info: { type: 5 },
+        data: {
+          master: { identifier: "master1" },
+          drawablesZOrder: [{ identifier: "bezierShape" }, { identifier: "listBox" }],
+        },
+      }],
+    }],
+  ]);
+
+  globalThis.ManabaExtIworkParser = {
+    __decodeRaw() {
+      return Promise.resolve({
+        zip: { files: {} },
+        limits: {},
+        objects,
+        decodedMessages: objects.size,
+        skippedFrames: 0,
+        helpers: {
+          findDataFile: () => null,
+          parseChart: () => null,
+          parseTableRows: () => [],
+        },
+      });
+    },
+  };
+
+  try {
+    const doc = await RichKeynoteExtractor.extractDocument(new Uint8Array([1, 2, 3]));
+    assert.equal(doc.scenes.length, 1); // 非表示スライドは除外
+    const scene = doc.scenes[0];
+    assert.equal(scene.background.fillColor, "rgba(26, 38, 64, 1)");
+    // masterTitlePh は除外され、masterBadge + bezierShape + listBox が含まれる
+    assert.equal(scene.items.length, 3);
+    const badge = scene.items[0];
+    assert.equal(badge.shapeStyle.fillGradient?.type, "linear");
+    assert.equal(badge.pathInfo.scalarType, 0);
+    const bez = scene.items[1];
+    assert.equal(bez.pathInfo.horizontalFlip, true);
+    assert.equal(bez.pathInfo.elements.length, 3);
+    const listText = scene.items[2];
+    assert.equal(listText.paragraphs[0].listMarker, "1. ");
+    assert.equal(listText.paragraphs[1].listMarker, "2. ");
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+  }
+});
+
+Deno.test("CanvasRenderer: ベジェパス描画・ダーク背景白文字維持・日本語禁則とワードラップを検証する", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const doc = {
+      scenes: [{
+        id: "slide-1",
+        slideNumber: 1,
+        width: 1000,
+        height: 600,
+        background: { fillColor: "rgba(20, 30, 50, 1)", fillGradient: null },
+        items: [
+          {
+            id: "bez1",
+            kind: "shape",
+            zIndex: 0,
+            x: 50,
+            y: 50,
+            width: 200,
+            height: 100,
+            angle: 0,
+            shapeStyle: {
+              fillGradient: {
+                type: "linear",
+                angle: 0,
+                stops: [
+                  { fraction: 0, color: "rgba(10, 20, 30, 1)" },
+                  { fraction: 1, color: "rgba(40, 60, 80, 1)" },
+                ],
+              },
+              strokeWidth: 2,
+              strokeColor: "rgba(255, 255, 255, 1)",
+            },
+            pathInfo: {
+              horizontalFlip: true,
+              verticalFlip: false,
+              naturalWidth: 100,
+              naturalHeight: 100,
+              elements: [
+                { type: 1, points: [{ x: 0, y: 0 }] },
+                { type: 4, points: [{ x: 50, y: 0 }, { x: 100, y: 50 }, { x: 100, y: 100 }] },
+                { type: 5, points: [] },
+              ],
+            },
+          },
+          {
+            id: "txt1",
+            kind: "text",
+            zIndex: 1,
+            x: 100,
+            y: 200,
+            width: 118, // pad left+right=8 -> wrapWidth=110 (11文字分: "あいうえおかきくけこ。" は11文字=110px、英語は単語折り返し)
+            height: 200,
+            geomWidth: 118,
+            geomHeight: 200,
+            hasExplicitBox: true,
+            align: "left",
+            verticalAlign: "top",
+            padding: { top: 4, right: 4, bottom: 4, left: 4 },
+            paragraphs: [
+              {
+                align: "left",
+                lineHeight: 1.2,
+                fontSize: 20,
+                listMarker: "1. ",
+                runs: [{
+                  text: "Hello World",
+                  fontSize: 20,
+                  color: "rgba(255, 255, 255, 1)",
+                }],
+              },
+              {
+                align: "left",
+                lineHeight: 1.2,
+                fontSize: 20,
+                runs: [{
+                  text: "あいうえおかきくけこさ。テスト",
+                  fontSize: 20,
+                  color: "rgba(255, 255, 255, 1)",
+                }],
+              },
+            ],
+          },
+        ],
+      }],
+    };
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    // 1. グラデーション & ベジェ曲線 & horizontalFlip (-1, 1) が使われたか
+    assert.ok(ops.some((o) => o.type === "createLinearGradient"));
+    assert.ok(ops.some((o) => o.type === "bezierCurveTo" && o.x === 250 && o.y === 150));
+    assert.ok(ops.some((o) => o.type === "scale" && o.sx === -1 && o.sy === 1));
+
+    // 2. ダーク背景上で白文字が暗転していないこと
+    const textOps = ops.filter((o) => o.type === "fillText");
+    assert.ok(textOps.length >= 4);
+    assert.ok(textOps.every((o) => o.fillStyle === "rgba(255, 255, 255, 1)"));
+
+    // 3. ワードラップ: "1. Hello " の次に "World" が単語丸ごと次行へ送られていること
+    assert.ok(textOps.some((o) => o.text === "World"));
+
+    // 4. 日本語行頭禁則: "。" が行頭に来ず、直前の "さ" ごと次行 ("さ。テスト") に送られていること
+    assert.ok(!textOps.some((o) => o.text.startsWith("。")));
+    assert.ok(textOps.some((o) => o.text.startsWith("さ。")));
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
 });
