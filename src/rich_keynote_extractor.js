@@ -102,6 +102,28 @@
   }
 
   /**
+   * GradientArchive を正規化する
+   * @param {object} grad
+   * @returns {object | null}
+   */
+  function parseGradient(grad) {
+    if (!grad || !Array.isArray(grad.stops) || grad.stops.length === 0) return null;
+    const stops = grad.stops
+      .map((st) => ({
+        fraction: Number.isFinite(st?.fraction) ? Math.min(1, Math.max(0, Number(st.fraction))) : 0,
+        color: toRgba(st?.color) || "rgba(0, 0, 0, 1)",
+      }))
+      .sort((a, b) => a.fraction - b.fraction);
+    if (stops.length === 0) return null;
+    return {
+      type: Number(grad.type || 0) === 1 ? "radial" : "linear",
+      angle: Number(grad.anglegradient?.gradientangle || 0),
+      opacity: Number.isFinite(grad.opacity) ? Number(grad.opacity) : 1,
+      stops,
+    };
+  }
+
+  /**
    * ShapeStyleArchive (type 2025) の継承チェーンを解決する
    * @param {Map<string, object>} un
    * @param {string | undefined} styleId
@@ -112,6 +134,7 @@
     if (!styleId || visited.has(styleId)) {
       return {
         fillColor: null,
+        fillGradient: null,
         strokeColor: null,
         strokeWidth: 0,
         dashPattern: null,
@@ -142,7 +165,16 @@
       for (const sp of propsList) {
         if (sp.fill && typeof sp.fill === "object") {
           // fill: {} は親の fill を明示的に透過で上書きする意味
-          resolved.fillColor = sp.fill.color ? toRgba(sp.fill.color) || null : null;
+          if (sp.fill.gradient) {
+            resolved.fillGradient = parseGradient(sp.fill.gradient);
+            resolved.fillColor = null;
+          } else if (sp.fill.color) {
+            resolved.fillColor = toRgba(sp.fill.color) || null;
+            resolved.fillGradient = null;
+          } else {
+            resolved.fillColor = null;
+            resolved.fillGradient = null;
+          }
         }
         if (sp.stroke && typeof sp.stroke === "object") {
           const patternType = sp.stroke.pattern?.type;
@@ -244,6 +276,43 @@
   }
 
   /**
+   * SlideStyleArchive (type 9) の継承チェーンを解決し背景塗り等を取得する
+   * @param {Map<string, object>} un
+   * @param {string | undefined} styleId
+   * @param {Set<string>} [visited]
+   * @returns {{ fillColor: string | null, fillGradient: object | null }}
+   */
+  function resolveSlideStyle(un, styleId, visited = new Set()) {
+    if (!styleId || visited.has(styleId)) {
+      return { fillColor: null, fillGradient: null };
+    }
+    visited.add(styleId);
+
+    const entry = un.get(styleId);
+    const msg = (entry?.messages || []).find((m) => m?.info?.type === 9);
+    if (!msg) {
+      return resolveSlideStyle(un, undefined, visited);
+    }
+
+    const parentId = getParentStyleId(msg.data);
+    const resolved = resolveSlideStyle(un, parentId, visited);
+    const sp = msg.data?.slideProperties || msg.data?.super?.slideProperties;
+    if (sp?.fill && typeof sp.fill === "object") {
+      if (sp.fill.gradient) {
+        resolved.fillGradient = parseGradient(sp.fill.gradient);
+        resolved.fillColor = null;
+      } else if (sp.fill.color) {
+        resolved.fillColor = toRgba(sp.fill.color) || null;
+        resolved.fillGradient = null;
+      } else {
+        resolved.fillColor = null;
+        resolved.fillGradient = null;
+      }
+    }
+    return resolved;
+  }
+
+  /**
    * 矢尻定義を正規化する
    * @param {object} endObj
    * @returns {object | null}
@@ -337,6 +406,117 @@
   }
 
   /**
+   * ListStyleArchive (type 2023) の継承チェーンを解決する
+   * @param {Map<string, object>} un
+   * @param {string | undefined} styleId
+   * @param {Set<string>} [visited]
+   * @returns {{ labelTypes: number[], strings: string[], numberTypes: number[], indents: number[], textIndents: number[] }}
+   */
+  function resolveListStyle(un, styleId, visited = new Set()) {
+    if (!styleId || visited.has(styleId)) {
+      return { labelTypes: [], strings: [], numberTypes: [], indents: [], textIndents: [] };
+    }
+    visited.add(styleId);
+
+    const entry = un.get(styleId);
+    const msg = (entry?.messages || []).find((m) => m?.info?.type === 2023);
+    if (!msg) {
+      return resolveListStyle(un, undefined, visited);
+    }
+
+    const parent = resolveListStyle(un, getParentStyleId(msg.data), visited);
+    const d = msg.data || {};
+    const mergeArr = (base, over) => {
+      if (!Array.isArray(over) || over.length === 0) return base;
+      const out = [...base];
+      for (let i = 0; i < over.length; i++) {
+        if (over[i] !== undefined && over[i] !== null) out[i] = over[i];
+      }
+      return out;
+    };
+    return {
+      labelTypes: mergeArr(parent.labelTypes, d.labelTypes),
+      strings: mergeArr(parent.strings, d.strings),
+      numberTypes: mergeArr(parent.numberTypes, d.numberTypes),
+      indents: mergeArr(parent.indents, d.indents),
+      textIndents: mergeArr(parent.textIndents, d.textIndents),
+    };
+  }
+
+  function toRoman(num, upper = true) {
+    const map = [
+      [1000, "M"],
+      [900, "CM"],
+      [500, "D"],
+      [400, "CD"],
+      [100, "C"],
+      [90, "XC"],
+      [50, "L"],
+      [40, "XL"],
+      [10, "X"],
+      [9, "IX"],
+      [5, "V"],
+      [4, "IV"],
+      [1, "I"],
+    ];
+    let n = Math.max(1, Math.floor(num));
+    let res = "";
+    for (const [val, sym] of map) {
+      while (n >= val) {
+        res += sym;
+        n -= val;
+      }
+    }
+    return upper ? res : res.toLowerCase();
+  }
+
+  function toAlpha(num, upper = true) {
+    let n = Math.max(1, Math.floor(num));
+    let res = "";
+    while (n > 0) {
+      n--;
+      res = String.fromCharCode((upper ? 65 : 97) + (n % 26)) + res;
+      n = Math.floor(n / 26);
+    }
+    return res;
+  }
+
+  function formatListNumber(numType, count) {
+    switch (Number(numType || 0)) {
+      case 1:
+        return `(${count})`;
+      case 2:
+        return `${count})`;
+      case 3:
+        return `${toRoman(count, true)}.`;
+      case 4:
+        return `(${toRoman(count, true)})`;
+      case 5:
+        return `${toRoman(count, true)})`;
+      case 6:
+        return `${toRoman(count, false)}.`;
+      case 7:
+        return `(${toRoman(count, false)})`;
+      case 8:
+        return `${toRoman(count, false)})`;
+      case 9:
+        return `${toAlpha(count, true)}.`;
+      case 10:
+        return `(${toAlpha(count, true)})`;
+      case 11:
+        return `${toAlpha(count, true)})`;
+      case 12:
+        return `${toAlpha(count, false)}.`;
+      case 13:
+        return `(${toAlpha(count, false)})`;
+      case 14:
+        return `${toAlpha(count, false)})`;
+      default:
+        return `${count}.`;
+    }
+  }
+
+  /**
    * TSWP Storage (type 2001) から段落・文字ラン単位の装飾済みテキスト配列を抽出する
    * @param {Map<string, object>} un
    * @param {string | undefined} storageId
@@ -365,8 +545,26 @@
     const paraEntries = normalizeStyleEntries(storageMsg.tableParaStyle?.entries);
     const charEntries = normalizeStyleEntries(storageMsg.tableCharStyle?.entries);
     const layoutEntries = normalizeStyleEntries(storageMsg.tableLayoutStyle?.entries);
+    const listEntries = normalizeStyleEntries(storageMsg.tableListStyle?.entries);
+    const paraDataEntries = Array.isArray(storageMsg.tableParaData?.entries)
+      ? storageMsg.tableParaData.entries
+        .map((e) => ({
+          index: Number(e?.characterIndex || 0),
+          level: Number(e?.first || 0),
+        }))
+        .sort((a, b) => a.index - b.index)
+      : [];
     const layoutStyleId = findParaStyleIdAt(layoutEntries, 0);
     const layoutStyle = layoutStyleId ? resolveColumnStyle(un, layoutStyleId) : {};
+
+    const findParaLevelAt = (charIndex) => {
+      let lv = 0;
+      for (const e of paraDataEntries) {
+        if (e.index <= charIndex) lv = e.level;
+        else break;
+      }
+      return Math.max(0, lv);
+    };
 
     const splitPoints = new Set([0, rawText.length]);
     for (const e of paraEntries) {
@@ -391,22 +589,56 @@
 
     const baseParaId = findParaStyleIdAt(paraEntries, 0) || options.defaultParaStyleId;
     const baseStyle = resolveCharParaStyle(un, baseParaId);
+    const listCounters = new Map();
+    let paraStartCharIndex = 0;
 
-    const buildParagraph = (pStyle, runs, charStyleAtBreak = {}) => ({
-      align: pStyle.align || baseStyle.align || "left",
-      lineHeight: pStyle.lineHeight || baseStyle.lineHeight || 1.2,
-      lineSpacing: pStyle.lineSpacing || baseStyle.lineSpacing || null,
-      spaceBefore: Number(pStyle.spaceBefore || 0),
-      spaceAfter: Number(pStyle.spaceAfter || 0),
-      leftIndent: Number(pStyle.leftIndent || 0),
-      firstLineIndent: Number(pStyle.firstLineIndent || 0),
-      rightIndent: Number(pStyle.rightIndent || 0),
-      fontSize: charStyleAtBreak.fontSize || pStyle.fontSize || lastFontSize ||
-        baseStyle.fontSize || options.defaultFontSize || 24,
-      fontName: charStyleAtBreak.fontName || pStyle.fontName || lastFontName ||
-        baseStyle.fontName,
-      runs,
-    });
+    const buildParagraph = (pStyle, runs, charStyleAtBreak = {}, paraIndex = 0) => {
+      const listId = findParaStyleIdAt(listEntries, paraIndex);
+      const listLevel = findParaLevelAt(paraIndex);
+      let listMarker = "";
+      let listIndent = 0;
+      if (listId) {
+        const ls = resolveListStyle(un, listId);
+        const lType = Number(ls.labelTypes?.[listLevel] ?? 0);
+        if (lType === 2) {
+          const str = ls.strings?.[listLevel];
+          listMarker = str ? `${str} ` : "• ";
+        } else if (lType === 3) {
+          const prev = listCounters.get(listLevel) || 0;
+          const nextCount = prev + 1;
+          listCounters.set(listLevel, nextCount);
+          // より深いレベルのカウンタをリセット
+          for (const k of [...listCounters.keys()]) {
+            if (k > listLevel) listCounters.delete(k);
+          }
+          listMarker = `${formatListNumber(ls.numberTypes?.[listLevel] ?? 0, nextCount)} `;
+        } else if (lType === 1) {
+          listMarker = "• ";
+        }
+        if (listMarker) {
+          const textInd = Number(ls.textIndents?.[listLevel] || 0);
+          const ind = Number(ls.indents?.[listLevel] || 0);
+          listIndent = Math.max(textInd, ind);
+        }
+      }
+
+      return {
+        align: pStyle.align || baseStyle.align || "left",
+        lineHeight: pStyle.lineHeight || baseStyle.lineHeight || 1.2,
+        lineSpacing: pStyle.lineSpacing || baseStyle.lineSpacing || null,
+        spaceBefore: Number(pStyle.spaceBefore || 0),
+        spaceAfter: Number(pStyle.spaceAfter || 0),
+        leftIndent: Math.max(Number(pStyle.leftIndent || 0), listIndent),
+        firstLineIndent: Number(pStyle.firstLineIndent || 0),
+        rightIndent: Number(pStyle.rightIndent || 0),
+        listMarker,
+        fontSize: charStyleAtBreak.fontSize || pStyle.fontSize || lastFontSize ||
+          baseStyle.fontSize || options.defaultFontSize || 24,
+        fontName: charStyleAtBreak.fontName || pStyle.fontName || lastFontName ||
+          baseStyle.fontName,
+        runs,
+      };
+    };
 
     for (let p = 0; p < sortedPoints.length - 1; p++) {
       const start = sortedPoints[p];
@@ -419,9 +651,10 @@
           resolveCharParaStyle(un, findParaStyleIdAt(paraEntries, start) || baseParaId);
         const cId = currentRuns.length === 0 ? findStyleIdAt(charEntries, start) : undefined;
         const cStyle = cId ? resolveCharParaStyle(un, cId) : {};
-        paragraphs.push(buildParagraph(pStyle, currentRuns, cStyle));
+        paragraphs.push(buildParagraph(pStyle, currentRuns, cStyle, paraStartCharIndex));
         currentRuns = [];
         currentParaStyle = null;
+        paraStartCharIndex = end;
         continue;
       }
 
@@ -460,7 +693,7 @@
 
     if (currentRuns.length > 0 || paragraphs.length === 0) {
       const pStyle = currentParaStyle || baseStyle;
-      paragraphs.push(buildParagraph(pStyle, currentRuns));
+      paragraphs.push(buildParagraph(pStyle, currentRuns, {}, paraStartCharIndex));
     }
 
     return {
@@ -552,34 +785,71 @@
   }
 
   /**
-   * 抽出したベジェパス要素を正規化する
+   * 抽出したベジェ・パラメトリックパス要素を正規化する
    * @param {object} pathsource
    * @param {number} targetW
    * @param {number} targetH
    */
   function extractPathElements(pathsource, targetW, targetH) {
-    const bps = pathsource?.bezierPathSource;
-    const clps = pathsource?.connectionLinePathSource?.super;
+    if (!pathsource) return null;
+    const bps = pathsource.bezierPathSource;
+    const clps = pathsource.connectionLinePathSource?.super;
+    const sps = pathsource.scalarPathSource;
+    const pps = pathsource.pointPathSource;
     const src = bps || clps;
-    if (!src?.path?.elements?.length) return null;
 
-    const elements = src.path.elements.map((el) => ({
-      type: Number(el.type),
-      points: (el.points || []).map((pt) => ({ x: Number(pt.x || 0), y: Number(pt.y || 0) })),
-    }));
-    const natW = Number(src.naturalSize?.width || 0);
-    const natH = Number(src.naturalSize?.height || 0);
+    if (src?.path?.elements?.length) {
+      const elements = src.path.elements.map((el) => ({
+        type: Number(el.type),
+        points: (el.points || []).map((pt) => ({ x: Number(pt.x || 0), y: Number(pt.y || 0) })),
+      }));
+      const natW = Number(src.naturalSize?.width || 0);
+      const natH = Number(src.naturalSize?.height || 0);
+      return {
+        isConnection: Boolean(clps),
+        elements,
+        naturalWidth: natW,
+        naturalHeight: natH,
+        targetWidth: targetW,
+        targetHeight: targetH,
+        horizontalFlip: Boolean(pathsource.horizontalFlip),
+        verticalFlip: Boolean(pathsource.verticalFlip),
+      };
+    }
 
-    return {
-      isConnection: Boolean(clps),
-      elements,
-      naturalWidth: natW,
-      naturalHeight: natH,
-      targetWidth: targetW,
-      targetHeight: targetH,
-      horizontalFlip: Boolean(pathsource?.horizontalFlip),
-      verticalFlip: Boolean(pathsource?.verticalFlip),
-    };
+    if (sps) {
+      return {
+        isConnection: false,
+        elements: [],
+        scalarType: Number(sps.type || 0),
+        scalarValue: Number(sps.scalar || 0),
+        naturalWidth: Number(sps.naturalSize?.width || targetW),
+        naturalHeight: Number(sps.naturalSize?.height || targetH),
+        targetWidth: targetW,
+        targetHeight: targetH,
+        horizontalFlip: Boolean(pathsource.horizontalFlip),
+        verticalFlip: Boolean(pathsource.verticalFlip),
+      };
+    }
+
+    if (pps) {
+      return {
+        isConnection: false,
+        elements: [],
+        pointType: Number(pps.type || 0),
+        controlPoint: pps.point
+          ? { x: Number(pps.point.x || 0), y: Number(pps.point.y || 0) }
+          : null,
+        naturalWidth: Number(pps.naturalSize?.width || targetW),
+        naturalHeight: Number(pps.naturalSize?.height || targetH),
+        targetWidth: targetW,
+        targetHeight: targetH,
+        horizontalFlip: Boolean(pathsource.horizontalFlip),
+        verticalFlip: Boolean(pathsource.verticalFlip),
+      };
+    }
+
+    return null;
   }
 
   class RichKeynoteExtractor {
@@ -615,7 +885,7 @@
         visitedNodes.add(nodeId);
         const nodeMsg = (un.get(nodeId)?.messages || []).find((m) => m?.info?.type === 4)?.data;
         if (!nodeMsg) return;
-        if (refId(nodeMsg.slide)) slideNodeIds.push(nodeId);
+        if (refId(nodeMsg.slide) && nodeMsg.isHidden !== true) slideNodeIds.push(nodeId);
         for (const childRef of nodeMsg.children || []) {
           collectSlideNodes(refId(childRef));
         }
@@ -639,9 +909,27 @@
           : null;
         if (!slideData) continue;
 
+        const masterId = refId(slideData.master);
+        const masterData = masterId
+          ? (un.get(masterId)?.messages || []).find((m) =>
+            m?.info?.type === 5 || m?.info?.type === 6
+          )?.data
+          : null;
+        const slideStyleId = refId(slideData.style) || refId(masterData?.style);
+        const background = resolveSlideStyle(un, slideStyleId);
+
         const items = [];
         const itemBoundsById = new Map();
         const zState = { value: 0 };
+
+        const masterPlaceholderIds = new Set(
+          [
+            refId(masterData?.titlePlaceholder),
+            refId(masterData?.bodyPlaceholder),
+            refId(masterData?.objectPlaceholder),
+            refId(masterData?.slideNumberPlaceholder),
+          ].filter(Boolean),
+        );
 
         const walkDrawable = async (drawableId, parentTransform) => {
           if (!drawableId) return;
@@ -659,7 +947,9 @@
           const geomH = Number(geom?.size?.height || 0);
           const pathsource = getPathSource(data);
           const natSize = pathsource?.bezierPathSource?.naturalSize ||
-            pathsource?.connectionLinePathSource?.super?.naturalSize;
+            pathsource?.connectionLinePathSource?.super?.naturalSize ||
+            pathsource?.scalarPathSource?.naturalSize ||
+            pathsource?.pointPathSource?.naturalSize;
           const natW = Number(natSize?.width || 0);
           const natH = Number(natSize?.height || 0);
 
@@ -718,6 +1008,21 @@
                 mimeType = helpers.detectMime(mediaPath);
               }
             }
+            let maskRect = null;
+            const maskId = refId(data.mask);
+            if (maskId) {
+              const maskMsg = (un.get(maskId)?.messages || []).find((m) => m?.info?.type === 3006)
+                ?.data;
+              const maskGeom = getGeometry(maskMsg);
+              if (maskGeom?.size?.width > 0 && maskGeom?.size?.height > 0) {
+                maskRect = {
+                  x: Number(maskGeom.position?.x || 0),
+                  y: Number(maskGeom.position?.y || 0),
+                  width: Number(maskGeom.size.width),
+                  height: Number(maskGeom.size.height),
+                };
+              }
+            }
             items.push({
               id: drawableId,
               kind: "image",
@@ -727,6 +1032,8 @@
               width: resolvedW,
               height: resolvedH,
               angle: pos.angleDeg,
+              opacity: Number.isFinite(shapeStyle.opacity) ? shapeStyle.opacity : 1,
+              maskRect,
               bytes,
               mimeType,
             });
@@ -826,6 +1133,7 @@
           const effectivePadding = richText?.layoutStyle?.padding || shapeStyle.padding;
 
           const hasVisibleShape = Boolean(shapeStyle.fillColor) ||
+            Boolean(shapeStyle.fillGradient) ||
             shapeStyle.strokeWidth > 0 ||
             Boolean(shapeStyle.headLineEnd) ||
             Boolean(shapeStyle.tailLineEnd);
@@ -896,12 +1204,21 @@
               padding: effectivePadding,
               verticalAlign: effectiveVerticalAlign,
               boxShapeStyle: isAutoSizedShapeText && hasVisibleShape ? shapeStyle : null,
+              shapeFillColor: shapeStyle.fillColor || null,
+              shapeFillGradient: shapeStyle.fillGradient || null,
               ...richTextFields,
             });
           }
         };
 
         const rootTransform = { offsetX: 0, offsetY: 0, angleDeg: 0 };
+        if (masterData) {
+          for (const dRef of masterData.drawablesZOrder || masterData.ownedDrawables || []) {
+            const dId = refId(dRef);
+            if (!dId || masterPlaceholderIds.has(dId)) continue;
+            await walkDrawable(dId, rootTransform);
+          }
+        }
         for (const dRef of slideData.drawablesZOrder || slideData.ownedDrawables || []) {
           await walkDrawable(refId(dRef), rootTransform);
         }
@@ -923,6 +1240,7 @@
           slideNumber: slideIdx + 1,
           width: sceneW,
           height: sceneH,
+          background,
           items,
         });
       }
