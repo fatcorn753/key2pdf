@@ -1,0 +1,20 @@
+# key2pdf
+
+ブラウザ・拡張機能・JS ランタイム上で、外部サーバーや macOS / Keynote.app を使わずに Apple Keynote (`.key` / `.iwa`) を高再現度 PDF へ変換する純 JavaScript ライブラリです。
+
+## 特徴
+- **QuickLook/Preview.pdf 優先抽出**: `.key` 内に内蔵プレビュー PDF が含まれている場合は無変換で高速抽出
+- **リッチ `.iwa` 抽出 (`src/rich_keynote_extractor.js`)**:
+  - `TSD.GroupArchive` (`3008`) の再帰展開
+  - `TSD.ConnectionLineArchive` (`3009`) の接続線・曲線矢印と接続境界クリップ
+  - `bezierPathSource` / `ShapeStyleArchive` (`fill` / `stroke` / `pattern` / `headLineEnd` / `tailLineEnd`)
+  - 段落・文字ラン単位の装飾（色分け・背景網掛け・斜体・太字・下線・取り消し線 `strikethru`）
+  - スライド番号プレースホルダ (`type: 7`) および表セルのスタイル再現
+- **Canvas → マルチページ PDF 1.4 出力 (`src/canvas_renderer.js`, `src/pdf_builder.js`)**
+- **`dist/key2pdf.bundle.js`**: ブラウザ拡張機能や `<script>` で単一ファイル読込できる自己完結バンドル
+
+## 開発コマンド
+```sh
+deno task check   # fmt:check + lint + test
+deno task build   # dist/key2pdf.bundle.js を生成
+```
