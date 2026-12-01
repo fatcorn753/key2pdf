@@ -1743,3 +1743,97 @@ Deno.test("CanvasRenderer: geomHeight===0 + middleアンカーで背景と文字
     globalThis.OffscreenCanvas = originalOffscreen;
   }
 });
+
+Deno.test("CanvasRenderer: geomWidth===0 は自動折り返しせず、UDEVGothic は Osaka-Mono を優先フォールバックする", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    // 1. x=1290 で幅 1920 付近まで届くテキストでも、geomWidth===0 なら途中改行されない
+    // 2. UDEVGothic-Regular は 1:2 半角等幅フォールバックとして Osaka-Mono を Menlo より前に含む
+    const doc = {
+      scenes: [{
+        width: 1920,
+        height: 1080,
+        background: null,
+        items: [
+          {
+            id: "right-edge-auto",
+            kind: "text",
+            zIndex: 0,
+            x: 1290,
+            y: 450,
+            resolvedX: 1290,
+            resolvedY: 450,
+            width: 455,
+            height: 56,
+            geomWidth: 0,
+            geomHeight: 0,
+            hasExplicitBox: false,
+            align: "left",
+            verticalAlign: "top",
+            padding: { top: 4, right: 4, bottom: 4, left: 4 },
+            paragraphs: [{
+              align: "left",
+              lineSpacing: { mode: 0, amount: 0.1 },
+              fontSize: 48,
+              runs: [{
+                text: "(2) repoにチェックを入れる",
+                fontSize: 48,
+                fontName: "HiraKakuProN-W3",
+                color: "rgba(0,0,0,1)",
+              }],
+            }],
+          },
+          {
+            id: "udev-code",
+            kind: "text",
+            zIndex: 1,
+            x: 141,
+            y: 380,
+            resolvedX: 141,
+            resolvedY: 380,
+            width: 1389,
+            height: 120,
+            geomWidth: 0,
+            geomHeight: 0,
+            hasExplicitBox: false,
+            align: "left",
+            verticalAlign: "top",
+            padding: { top: 4, right: 4, bottom: 4, left: 4 },
+            paragraphs: [{
+              align: "left",
+              lineHeight: 1.0,
+              fontSize: 48,
+              runs: [{
+                text: "if( req.query.test1 ) // 長めのコメント文字列チェックテスト",
+                fontSize: 48,
+                fontName: "UDEVGothic-Regular",
+                color: "rgba(0,0,0,1)",
+              }],
+            }],
+          },
+        ],
+      }],
+    };
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    const textOps = ops.filter((o) => o.type === "fillText");
+    const autoOps = textOps.filter((o) => o.text.includes("repo") || o.text === "る");
+    assert.equal(autoOps.length, 1);
+    assert.equal(autoOps[0].text, "(2) repoにチェックを入れる");
+
+    const codeOps = textOps.filter((o) => o.text.includes("req.query.test1"));
+    assert.equal(codeOps.length, 1);
+    assert.ok(
+      codeOps[0].font.includes("Osaka-Mono") &&
+        codeOps[0].font.indexOf("Osaka-Mono") < codeOps[0].font.indexOf("Menlo"),
+      `expected Osaka-Mono before Menlo in ${codeOps[0].font}`,
+    );
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
