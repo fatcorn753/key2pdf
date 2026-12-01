@@ -5,6 +5,8 @@
 
   const DEFAULT_MAX_RENDER_WIDTH = 1920;
   const DEFAULT_JPEG_QUALITY = 0.92;
+  // 幅自動テキストボックスで、折り返さずに縮小して収める下限倍率。これより大きくはみ出す場合は従来どおり折り返す
+  const AUTO_WIDTH_MIN_FIT_SCALE = 0.9;
   const SANS_FONT_STACK =
     '"Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", "Meiryo", "Noto Sans JP", system-ui, sans-serif';
   const SERIF_FONT_STACK =
@@ -1102,12 +1104,28 @@
       }
     }
 
+    // 幅自動 (geomWidth===0) の Keynote テキストボックスは折り返さず横へ伸びる。
+    // 代替フォントが原本よりわずかに広いと行末の数文字だけが次行へ送られるため、
+    // はみ出しが小さい段落は折り返さず、その段落だけを折り返し幅に収まるよう縮小する
+    const autoFitScaleOf = (para) => {
+      if (!isAutoWidthBox || headerScale < 1) return 1;
+      const unwrapped = wrapStyledParagraph(ctx, para, Number.MAX_SAFE_INTEGER, blockFallbackFs);
+      const wrapped = wrapStyledParagraph(ctx, para, wrapWidth, blockFallbackFs);
+      // 実際に折り返しが起きないなら原寸のまま描く
+      if (wrapped.length <= unwrapped.length) return 1;
+      const widest = Math.max(0, ...unwrapped.map((l) => l.width));
+      const fit = widest > 0 ? wrapWidth / widest : 1;
+      // 計測誤差で再び折り返さないよう、わずかに余裕を持たせる
+      return fit < 1 && fit >= AUTO_WIDTH_MIN_FIT_SCALE ? fit * 0.998 : 1;
+    };
+
     const wrappedLines = [];
     let yOffset = 0;
     let prevParaSpaceAfter = 0;
     let firstParaSeen = false;
 
     for (const para of paragraphs) {
+      const autoFitScale = autoFitScaleOf(para);
       const scaledPara = headerScale < 1
         ? {
           ...para,
@@ -1118,6 +1136,16 @@
           runs: (para.runs || []).map((r) => ({
             ...r,
             fontSize: Math.max(12, Math.round((Number(r.fontSize) || 24) * headerScale)),
+          })),
+        }
+        : autoFitScale < 1
+        ? {
+          // 1px 未満のはみ出しも収めるため、見出しと違い整数に丸めない
+          ...para,
+          fontSize: (Number(para.fontSize) || blockFallbackFs) * autoFitScale,
+          runs: (para.runs || []).map((r) => ({
+            ...r,
+            fontSize: (Number(r.fontSize) || blockFallbackFs) * autoFitScale,
           })),
         }
         : para;

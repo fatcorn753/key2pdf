@@ -1863,3 +1863,80 @@ Deno.test("RichKeynoteExtractor & CanvasRenderer: 末尾改行の空段落を残
     globalThis.OffscreenCanvas = originalOffscreen;
   }
 });
+
+Deno.test("CanvasRenderer: 幅自動ボックスで少しだけはみ出す段落は折り返さずその段落だけ縮小する", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  // 文字幅を文字サイズに比例させ、縮小で幅が縮むようにする (1 文字 = 0.5em)
+  class ScaledSpyCanvas extends SpyCanvas {
+    getContext() {
+      const ctx = super.getContext();
+      const base = ctx.measureText;
+      ctx.measureText = (text) => {
+        const m = base(text);
+        const fs = Number((String(ctx.font).match(/(\d+(?:\.\d+)?)px/) || [])[1]) || 16;
+        return { ...m, width: Array.from(String(text)).length * fs * 0.5 };
+      };
+      return ctx;
+    }
+  }
+  globalThis.OffscreenCanvas = ScaledSpyCanvas;
+
+  const para = (text) => ({
+    align: "left",
+    fontSize: 48,
+    fontName: "HiraKakuProN-W3",
+    runs: [{ text, fontSize: 48, fontName: "HiraKakuProN-W3", color: "#000000" }],
+  });
+  const textItem = (id, x, paragraphs) => ({
+    id,
+    kind: "text",
+    zIndex: 0,
+    x,
+    y: 100,
+    resolvedX: x,
+    resolvedY: 100,
+    width: 300,
+    height: 0,
+    geomWidth: 0,
+    geomHeight: 0,
+    hasExplicitBox: false,
+    align: "left",
+    verticalAlign: "top",
+    padding: { top: 4, right: 4, bottom: 4, left: 4 },
+    paragraphs,
+  });
+
+  // x=1300 の左揃え幅自動ボックスの折り返し幅は 1920 - 1300 - 4 - 4 - 8 = 604
+  const slightlyOver = "あ".repeat(26); // 26 * 24 = 624 (fit = 0.968)
+  const fits = "い".repeat(10); // 240
+  const farOver = "う".repeat(40); // 960 (fit = 0.63 < 0.9 なので従来どおり折り返す)
+
+  try {
+    const doc = {
+      scenes: [{
+        width: 1920,
+        height: 1080,
+        items: [
+          textItem("auto", 1300, [para(slightlyOver), para(fits)]),
+          textItem("far", 1300, [para(farOver)]),
+        ],
+      }],
+    };
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    const fsOf = (op) => Number(op.font.match(/(\d+(?:\.\d+)?)px/)[1]);
+    const over = ops.find((o) => o.type === "fillText" && o.text === slightlyOver);
+    const ok = ops.find((o) => o.type === "fillText" && o.text === fits);
+    assert.ok(over, "少しだけはみ出す段落は 1 行のまま描く");
+    assert.ok(fsOf(over) < 48 && fsOf(over) > 48 * 0.9, `font=${over.font}`);
+    assert.equal(fsOf(ok), 48, "はみ出さない段落は原寸のまま");
+    assert.ok(
+      !ops.some((o) => o.type === "fillText" && o.text === farOver),
+      "大きくはみ出す段落は折り返す",
+    );
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
