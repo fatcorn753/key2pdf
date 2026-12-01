@@ -27,10 +27,14 @@
     [/^CourierNew/i, '"Courier New"'],
     [/^AvenirNext/i, '"Avenir Next"'],
     [/^SFPro/i, '"SF Pro Display", "SF Pro Text"'],
+    [/^UDEVGothic/i, '"UDEV Gothic", "UDEVGothic", "Osaka-Mono"'],
+    [/^HackGen/i, '"HackGen", "Osaka-Mono"'],
+    [/^Cica/i, '"Cica", "Osaka-Mono"'],
+    [/^Ricty/i, '"Ricty", "Osaka-Mono"'],
   ];
 
   function isMonoFont(fontName) {
-    return /menlo|monaco|courier|consolas|sfmono|sourcecodepro|firacode|jetbrains|inconsolata|mono/i
+    return /menlo|monaco|courier|consolas|sfmono|sourcecodepro|firacode|jetbrains|inconsolata|udevgothic|cica|ricty|hackgen|bizud.*gothic|mono/i
       .test(String(fontName || ""));
   }
 
@@ -946,8 +950,11 @@
       ? runs.some((r) => isMonoFont(r?.fontName))
       : isMonoFont(para.fontName);
     const hasCjkFont = runs.length > 0
-      ? runs.some((r) => isCjkFont(r?.fontName))
-      : isCjkFont(para.fontName);
+      ? runs.some((r) => isCjkFont(r?.fontName) && !isMonoFont(r?.fontName))
+      : isCjkFont(para.fontName) && !isMonoFont(para.fontName);
+    const hasCjkMono = runs.length > 0
+      ? runs.some((r) => isCjkFont(r?.fontName) && isMonoFont(r?.fontName))
+      : isCjkFont(para.fontName) && isMonoFont(para.fontName);
     const maxFs = Math.max(
       10,
       Number(line.maxFontSize) || Number(para.fontSize) || fallbackFontSize,
@@ -975,7 +982,7 @@
     const baseAscDesc = Math.max(lineAscent + lineDescent, maxFs * minBaseRatio);
     const leadingPx = hasCjkFont
       ? maxFs * 0.5
-      : hasCjk
+      : hasCjk && !hasCjkMono
       ? Math.max(0, maxFs * 0.5 - Math.max(0, lineDescent - maxFs * 0.12))
       : 0;
 
@@ -1064,18 +1071,10 @@
     const hasExplicitHeight = Number(block.geomHeight || 0) > 0 || Boolean(block.hasExplicitBox);
 
     // geomWidth===0 は Keynote の「幅自動フィット」テキストボックスのため、
-    // naturalWidth ではなくスライド余白端までを最大折り返し幅にして不要な途中改行を防ぐ
-    let wrapWidth = Math.max(20, rawW - pad.left - pad.right);
-    if (isAutoWidthBox) {
-      if (align === "left") {
-        wrapWidth = Math.max(80, sceneW - block.x - pad.left - pad.right - 8);
-      } else if (align === "center") {
-        const halfSpan = Math.max(80, Math.min(block.x, sceneW - block.x));
-        wrapWidth = Math.min(sceneW - 32, halfSpan * 2);
-      } else {
-        wrapWidth = Math.max(80, block.x - 16);
-      }
-    }
+    // 明示改行（\n / \u2028）のみで折り返し、スライド幅端での不要な途中改行を防ぐ
+    let wrapWidth = isAutoWidthBox
+      ? Number.POSITIVE_INFINITY
+      : Math.max(20, rawW - pad.left - pad.right);
 
     // スライド上部の1行見出しは右上ページ番号と重ならないよう幅・倍率を調整する
     const isHeaderTitle = !String(block.plainText || "").includes("\n") &&
@@ -1162,11 +1161,10 @@
       } else if (block.verticalAlign === "bottom") {
         startY = boxTop + pad.top + Math.max(0, contentH - inkBottom);
       }
-    } else if (block.verticalAlign === "middle") {
-      startY = block.y - inkHeight / 2 - inkTopOffset;
-    } else if (block.verticalAlign === "bottom") {
-      startY = block.y - pad.bottom - inkBottom;
     }
+    // 自動高さ (!hasExplicitHeight) の場合、boxTop は extractor でアンカー計算済み
+    // (resolvedY) のため、startY = boxTop + pad.top で統一し、
+    // テキストが必ず背景 (boxShapeStyle) 内に収まるようにする
 
     ctx.save();
     if (block.angle) {
@@ -1188,13 +1186,9 @@
       const bs = block.boxShapeStyle;
       const boxW = isAutoWidthBox ? effectiveW : rawW;
       const boxH = Number(block.geomHeight) === 0
-        ? inkHeight + pad.top + pad.bottom
+        ? Math.max(Number(block.naturalHeight) || 0, inkHeight + pad.top + pad.bottom)
         : Math.max(Number(block.naturalHeight) || 0, inkHeight + pad.top + pad.bottom);
-      const shapeTop = !hasExplicitHeight && block.verticalAlign === "middle"
-        ? block.y - boxH / 2
-        : !hasExplicitHeight && block.verticalAlign === "bottom"
-        ? block.y - boxH
-        : startY - pad.top;
+      const shapeTop = startY - pad.top;
       const boxFill = buildCanvasFillStyle(ctx, bs, effectiveLeft, shapeTop, boxW, boxH);
       if (boxFill) {
         ctx.fillStyle = boxFill;

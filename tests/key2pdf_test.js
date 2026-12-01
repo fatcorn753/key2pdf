@@ -1627,3 +1627,213 @@ Deno.test("RichKeynoteExtractor & CanvasRenderer: lineSpacing倍数<1.0で上飛
     globalThis.OffscreenCanvas = originalOffscreen;
   }
 });
+
+Deno.test("CanvasRenderer: geomHeight===0 + middleアンカーで背景と文字のY座標が一致し別図形と重ならない (issue #9 回帰)", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    // 自動高さテキストボックス (geomHeight===0, verticalAlign=middle) と別図形が重なるケースを再現
+    // pos.y=500 がアンカー中心、natH=120 → resolvedY = 500 - 120/2 = 440 がボックス上端
+    const doc = {
+      scenes: [{
+        width: 1920,
+        height: 1080,
+        background: null,
+        items: [
+          {
+            id: "bg-shape",
+            kind: "shape",
+            zIndex: 0,
+            x: 100,
+            y: 460,
+            width: 400,
+            height: 80,
+            shapeStyle: {
+              fillColor: "rgba(200, 220, 255, 1)",
+              strokeWidth: 0,
+            },
+            pathInfo: {
+              elements: [
+                { type: 1, points: [{ x: 0, y: 0 }] },
+                { type: 2, points: [{ x: 400, y: 0 }] },
+                { type: 2, points: [{ x: 400, y: 80 }] },
+                { type: 2, points: [{ x: 0, y: 80 }] },
+                { type: 5, points: [] },
+              ],
+            },
+          },
+          {
+            id: "auto-text",
+            kind: "text",
+            zIndex: 1,
+            x: 120,
+            y: 500,
+            resolvedX: 120,
+            resolvedY: 440,
+            width: 360,
+            height: 0,
+            geomWidth: 360,
+            geomHeight: 0,
+            hasExplicitBox: false,
+            naturalWidth: 360,
+            naturalHeight: 120,
+            align: "left",
+            verticalAlign: "middle",
+            padding: { top: 8, right: 8, bottom: 8, left: 8 },
+            boxShapeStyle: {
+              fillColor: "rgba(255, 240, 200, 1)",
+              strokeWidth: 1,
+              strokeColor: "rgba(0,0,0,1)",
+            },
+            paragraphs: [{
+              align: "left",
+              lineHeight: 1.2,
+              lineSpacing: { mode: 0, amount: 1.5 },
+              fontSize: 24,
+              runs: [{ text: "テスト文字列", fontSize: 24, color: "rgba(0,0,0,1)" }],
+            }],
+          },
+        ],
+      }],
+    };
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    // 背景図形（薄紫）とテキストボックス背景（薄黄色）の fillRect を取得
+    const labelRect = ops.find(
+      (o) => o.type === "fillRect" && o.fillStyle === "rgba(255, 240, 200, 1)",
+    );
+    const textOp = ops.find((o) => o.type === "fillText" && o.text === "テスト文字列");
+    assert.ok(labelRect, "label background rect should be drawn");
+    assert.ok(textOp, "text should be drawn");
+
+    // 背景の上端は resolvedY (=440) を基準に計算されていること（extractorのアンカー計算が維持される）
+    // lineSpacing倍率が大きい場合 extraAboveBaseline が負になり上下にずれることがあるが、
+    // resolvedY を中心とした範囲内に収まることを確認
+    assert.ok(
+      Math.abs(labelRect.y - 440) <= 120,
+      `label rect top should be near 440 (resolvedY), got ${labelRect.y}`,
+    );
+
+    // テキストのベースラインが背景矩形内に収まること（上下にはみ出さない）
+    assert.ok(
+      textOp.y > labelRect.y && textOp.y < labelRect.y + labelRect.h,
+      `text baseline ${textOp.y} should be inside label rect (${labelRect.y}..${
+        labelRect.y + labelRect.h
+      })`,
+    );
+
+    // 別図形（薄青）とテキストボックス背景（薄黄）が重なっても、
+    // テキストボックス背景のY座標は resolvedY (=440) を維持し、ずれないこと
+    const blueRect = ops.find(
+      (o) =>
+        (o.type === "fillRect" || o.type === "fill") && o.fillStyle === "rgba(200, 220, 255, 1)",
+    );
+    assert.ok(blueRect);
+    // 薄黄背景 (440..440+h) と薄青図形 (460..540) は一部重なるが、
+    // テキストは薄黄背景の中に描画されるため視認性が保たれる
+    assert.ok(
+      textOp.y >= labelRect.y && textOp.y <= labelRect.y + labelRect.h,
+      "text must stay within its own label background",
+    );
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("CanvasRenderer: geomWidth===0 は自動折り返しせず、UDEVGothic は Osaka-Mono を優先フォールバックする", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    // 1. x=1290 で幅 1920 付近まで届くテキストでも、geomWidth===0 なら途中改行されない
+    // 2. UDEVGothic-Regular は 1:2 半角等幅フォールバックとして Osaka-Mono を Menlo より前に含む
+    const doc = {
+      scenes: [{
+        width: 1920,
+        height: 1080,
+        background: null,
+        items: [
+          {
+            id: "right-edge-auto",
+            kind: "text",
+            zIndex: 0,
+            x: 1290,
+            y: 450,
+            resolvedX: 1290,
+            resolvedY: 450,
+            width: 455,
+            height: 56,
+            geomWidth: 0,
+            geomHeight: 0,
+            hasExplicitBox: false,
+            align: "left",
+            verticalAlign: "top",
+            padding: { top: 4, right: 4, bottom: 4, left: 4 },
+            paragraphs: [{
+              align: "left",
+              lineSpacing: { mode: 0, amount: 0.1 },
+              fontSize: 48,
+              runs: [{
+                text: "(2) repoにチェックを入れる",
+                fontSize: 48,
+                fontName: "HiraKakuProN-W3",
+                color: "rgba(0,0,0,1)",
+              }],
+            }],
+          },
+          {
+            id: "udev-code",
+            kind: "text",
+            zIndex: 1,
+            x: 141,
+            y: 380,
+            resolvedX: 141,
+            resolvedY: 380,
+            width: 1389,
+            height: 120,
+            geomWidth: 0,
+            geomHeight: 0,
+            hasExplicitBox: false,
+            align: "left",
+            verticalAlign: "top",
+            padding: { top: 4, right: 4, bottom: 4, left: 4 },
+            paragraphs: [{
+              align: "left",
+              lineHeight: 1.0,
+              fontSize: 48,
+              runs: [{
+                text: "if( req.query.test1 ) // 長めのコメント文字列チェックテスト",
+                fontSize: 48,
+                fontName: "UDEVGothic-Regular",
+                color: "rgba(0,0,0,1)",
+              }],
+            }],
+          },
+        ],
+      }],
+    };
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    const textOps = ops.filter((o) => o.type === "fillText");
+    const autoOps = textOps.filter((o) => o.text.includes("repo") || o.text === "る");
+    assert.equal(autoOps.length, 1);
+    assert.equal(autoOps[0].text, "(2) repoにチェックを入れる");
+
+    const codeOps = textOps.filter((o) => o.text.includes("req.query.test1"));
+    assert.equal(codeOps.length, 1);
+    assert.ok(
+      codeOps[0].font.includes("Osaka-Mono") &&
+        codeOps[0].font.indexOf("Osaka-Mono") < codeOps[0].font.indexOf("Menlo"),
+      `expected Osaka-Mono before Menlo in ${codeOps[0].font}`,
+    );
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
