@@ -1162,11 +1162,10 @@
       } else if (block.verticalAlign === "bottom") {
         startY = boxTop + pad.top + Math.max(0, contentH - inkBottom);
       }
-    } else if (block.verticalAlign === "middle") {
-      startY = block.y - inkHeight / 2 - inkTopOffset;
-    } else if (block.verticalAlign === "bottom") {
-      startY = block.y - pad.bottom - inkBottom;
     }
+    // 自動高さ (!hasExplicitHeight) の場合、boxTop は extractor でアンカー計算済み
+    // (resolvedY) のため、startY = boxTop + pad.top で統一し、
+    // テキストが必ず背景 (boxShapeStyle) 内に収まるようにする
 
     ctx.save();
     if (block.angle) {
@@ -1188,13 +1187,9 @@
       const bs = block.boxShapeStyle;
       const boxW = isAutoWidthBox ? effectiveW : rawW;
       const boxH = Number(block.geomHeight) === 0
-        ? inkHeight + pad.top + pad.bottom
+        ? Math.max(Number(block.naturalHeight) || 0, inkHeight + pad.top + pad.bottom)
         : Math.max(Number(block.naturalHeight) || 0, inkHeight + pad.top + pad.bottom);
-      const shapeTop = !hasExplicitHeight && block.verticalAlign === "middle"
-        ? block.y - boxH / 2
-        : !hasExplicitHeight && block.verticalAlign === "bottom"
-        ? block.y - boxH
-        : startY - pad.top;
+      const shapeTop = startY - pad.top;
       const boxFill = buildCanvasFillStyle(ctx, bs, effectiveLeft, shapeTop, boxW, boxH);
       if (boxFill) {
         ctx.fillStyle = boxFill;
