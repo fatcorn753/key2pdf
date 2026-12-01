@@ -1143,13 +1143,16 @@
             : null;
 
           // 自動サイズテキストボックス (geomW===0 / geomH===0) の実際の左上座標を計算
-          // Keynote GeometryArchive.position.y は常にボックス上端を基準とするため Y 方向は減算しない
           let resolvedX = pos.x;
-          const resolvedY = pos.y;
+          let resolvedY = pos.y;
           if (richText) {
             if (geomW === 0 && natW > 0) {
               if (richText.align === "center") resolvedX = pos.x - natW / 2;
               else if (richText.align === "right") resolvedX = pos.x - natW;
+            }
+            if (geomH === 0 && natH > 0) {
+              if (effectiveVerticalAlign === "middle") resolvedY = pos.y - natH / 2;
+              else if (effectiveVerticalAlign === "bottom") resolvedY = pos.y - natH;
             }
             itemBoundsById.set(drawableId, {
               x: resolvedX,

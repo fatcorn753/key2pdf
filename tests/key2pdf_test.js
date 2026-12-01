@@ -1420,7 +1420,7 @@ Deno.test("CanvasRenderer: ベジェパス描画・ダーク背景白文字維�
   }
 });
 
-Deno.test("RichKeynoteExtractor & CanvasRenderer: geomHeight===0 の verticalAlign middle/bottom が上端基準を維持して上ズレしない", async () => {
+Deno.test("RichKeynoteExtractor & CanvasRenderer: lineSpacing倍数<1.0で上飛び出しせず、geomHeight===0の中央配置も維持する", async () => {
   const originalParser = globalThis.ManabaExtIworkParser;
   const originalOffscreen = globalThis.OffscreenCanvas;
   const { SpyCanvas, ops } = createSpyCanvasClass();
@@ -1442,77 +1442,117 @@ Deno.test("RichKeynoteExtractor & CanvasRenderer: geomHeight===0 の verticalAli
         info: { type: 5 },
         data: {
           drawablesZOrder: [
-            { identifier: "bgShape" },
-            { identifier: "lblMid" },
-            { identifier: "lblTwoLine" },
+            { identifier: "hdrTitle" },
+            { identifier: "lblBoxOne" },
+            { identifier: "lblBoxTwo" },
           ],
         },
       }],
     }],
-    ["midStyle", {
+    ["midTitleStyle", {
       messages: [{
         info: { type: 2025 },
-        data: { shapeProperties: { verticalAlignment: 1, paddingNull: true } },
+        data: { shapeProperties: { verticalAlignment: 1, fill: {} } },
       }],
     }],
-    ["bgStyle", {
+    ["mintBoxStyle", {
       messages: [{
         info: { type: 2025 },
-        data: { shapeProperties: { fill: { color: { r: 0.85, g: 0.95, b: 0.88, a: 1 } } } },
-      }],
-    }],
-    ["bgShape", {
-      messages: [{
-        info: { type: 2011 },
         data: {
-          super: {
-            super: {
-              geometry: { position: { x: 100, y: 200 }, size: { width: 320, height: 90 } },
-              style: { identifier: "bgStyle" },
-            },
+          shapeProperties: {
+            verticalAlignment: 0,
+            fill: { color: { r: 0.85, g: 0.96, b: 0.9, a: 1 } },
           },
-          isTextBox: false,
+        },
+      }],
+    }],
+    ["psTitle", {
+      messages: [{
+        info: { type: 2022 },
+        data: {
+          paraProperties: { lineSpacing: { mode: 0, amount: 0.9 }, spaceBefore: 45 },
+          charProperties: { fontSize: 48, fontName: "HiraKakuProN-W3" },
+        },
+      }],
+    }],
+    ["psTight", {
+      messages: [{
+        info: { type: 2022 },
+        data: {
+          paraProperties: { lineSpacing: { mode: 0, amount: 0.1 }, spaceBefore: 45 },
+          charProperties: { fontSize: 42, fontName: "HiraKakuProN-W3" },
+        },
+      }],
+    }],
+    ["stHdr", {
+      messages: [{
+        info: { type: 2001 },
+        data: {
+          text: ["見出しタイトル"],
+          tableParaStyle: { entries: [{ characterIndex: 0, object: { identifier: "psTitle" } }] },
         },
       }],
     }],
     ["stOne", {
       messages: [{
         info: { type: 2001 },
-        data: { text: ["作ってください"] },
+        data: {
+          text: ["作ってください"],
+          tableParaStyle: { entries: [{ characterIndex: 0, object: { identifier: "psTight" } }] },
+        },
       }],
     }],
     ["stTwo", {
       messages: [{
         info: { type: 2001 },
-        data: { text: ["※順序に注意\n逆にすると動きません"] },
+        data: {
+          text: ["※順序に注意\n逆にすると動きません"],
+          tableParaStyle: { entries: [{ characterIndex: 0, object: { identifier: "psTight" } }] },
+        },
       }],
     }],
-    ["lblMid", {
+    ["hdrTitle", {
       messages: [{
         info: { type: 2011 },
         data: {
           super: {
             super: {
-              geometry: { position: { x: 100, y: 200 }, size: { width: 240, height: 0 } },
-              style: { identifier: "midStyle" },
+              geometry: { position: { x: 30, y: 57.4 }, size: { width: 0, height: 0 } },
+              style: { identifier: "midTitleStyle" },
             },
-            pathsource: { bezierPathSource: { naturalSize: { width: 240, height: 40 } } },
+            pathsource: { bezierPathSource: { naturalSize: { width: 400, height: 56 } } },
+          },
+          ownedStorage: { identifier: "stHdr" },
+          isTextBox: true,
+        },
+      }],
+    }],
+    ["lblBoxOne", {
+      messages: [{
+        info: { type: 2011 },
+        data: {
+          super: {
+            super: {
+              geometry: { position: { x: 484, y: 799 }, size: { width: 311, height: 0 } },
+              style: { identifier: "mintBoxStyle" },
+            },
+            pathsource: { bezierPathSource: { naturalSize: { width: 311, height: 50 } } },
           },
           ownedStorage: { identifier: "stOne" },
           isTextBox: true,
         },
       }],
     }],
-    ["lblTwoLine", {
+    ["lblBoxTwo", {
       messages: [{
         info: { type: 2011 },
         data: {
           super: {
             super: {
-              geometry: { position: { x: 100, y: 400 }, size: { width: 300, height: 0 } },
-              style: { identifier: "midStyle" },
+              geometry: { position: { x: 1212, y: 645 }, size: { width: 473, height: 0 } },
+              style: { identifier: "mintBoxStyle" },
             },
-            pathsource: { bezierPathSource: { naturalSize: { width: 300, height: 80 } } },
+            pathsource: { bezierPathSource: { naturalSize: { width: 473, height: 120.2 } } },
           },
           ownedStorage: { identifier: "stTwo" },
           isTextBox: true,
@@ -1541,29 +1581,46 @@ Deno.test("RichKeynoteExtractor & CanvasRenderer: geomHeight===0 の verticalAli
   try {
     const doc = await RichKeynoteExtractor.extractDocument(new Uint8Array([1, 2, 3]));
     const items = doc.scenes[0].items;
-    const one = items.find((i) => i.id === "text-lblMid");
-    const two = items.find((i) => i.id === "text-lblTwoLine");
-    assert.equal(one.resolvedY, 200);
-    assert.equal(two.resolvedY, 400);
+    const hdr = items.find((i) => i.id === "text-hdrTitle");
+    const one = items.find((i) => i.id === "text-lblBoxOne");
+    const two = items.find((i) => i.id === "text-lblBoxTwo");
+    // geomHeight===0 + middle は中心基準 (57.4 - 56/2 = 29.4) を維持
+    assert.equal(Math.round(hdr.resolvedY * 10) / 10, 29.4);
+    assert.equal(one.resolvedY, 799);
+    assert.equal(two.resolvedY, 645);
 
     const res = await CanvasRenderer.renderDocumentToPdf(doc);
     assert.equal(res.ok, true);
 
+    const opHdr = ops.find((o) => o.type === "fillText" && o.text === "見出しタイトル");
     const opOne = ops.find((o) => o.type === "fillText" && o.text === "作ってください");
     const opTwo1 = ops.find((o) => o.type === "fillText" && o.text === "※順序に注意");
     const opTwo2 = ops.find((o) => o.type === "fillText" && o.text === "逆にすると動きません");
-    assert.ok(opOne && opTwo1 && opTwo2);
+    const mintRects = ops.filter(
+      (o) => o.type === "fillRect" && o.fillStyle === "rgba(217, 245, 230, 1)",
+    );
+    assert.ok(opHdr && opOne && opTwo1 && opTwo2);
+    assert.equal(mintRects.length, 2);
 
-    // 1行目・2行目いずれもボックス上端 (y=200 / y=400) より上に飛び出さず、ベースラインがボックス内に収まる
-    // 24px の ascent (~20.4px) なので baselineY >= boxTop + 20
-    assert.ok(opOne.y >= 220 && opOne.y <= 240, `expected opOne.y in [220,240], got ${opOne.y}`);
+    // 見出し (y=57.4 中心, fs=48) は青線 (y=98.7) より上側に収まる
+    assert.ok(opHdr.y < 85, `expected opHdr.y < 85, got ${opHdr.y}`);
+
+    // lineSpacing amount=0.1 でも extraAboveBaseline が負にならず、背景矩形内に 1行目・2行目とも収まる
+    const rectOne = mintRects[0];
+    const rectTwo = mintRects[1];
     assert.ok(
-      opTwo1.y >= 420 && opTwo1.y <= 440,
-      `expected opTwo1.y in [420,440], got ${opTwo1.y}`,
+      opOne.y >= rectOne.y + 30 && opOne.y <= rectOne.y + rectOne.h,
+      `expected opOne inside rectOne (${rectOne.y}..${rectOne.y + rectOne.h}), got ${opOne.y}`,
     );
     assert.ok(
-      opTwo2.y > opTwo1.y && opTwo2.y <= 480,
-      `expected opTwo2.y in (opTwo1.y,480], got ${opTwo2.y}`,
+      opTwo1.y >= rectTwo.y + 30 && opTwo1.y <= rectTwo.y + 50,
+      `expected opTwo1 inside top half of rectTwo (${rectTwo.y}..), got ${opTwo1.y}`,
+    );
+    assert.ok(
+      opTwo2.y >= rectTwo.y + 95 && opTwo2.y <= rectTwo.y + rectTwo.h,
+      `expected opTwo2 inside bottom half of rectTwo (${rectTwo.y}..${
+        rectTwo.y + rectTwo.h
+      }), got ${opTwo2.y}`,
     );
   } finally {
     globalThis.ManabaExtIworkParser = originalParser;
