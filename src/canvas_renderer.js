@@ -48,6 +48,10 @@
       .test(String(fontName || ""));
   }
 
+  function isHiraginoFont(fontName) {
+    return /hira/i.test(String(fontName || ""));
+  }
+
   function hasCjkChars(text) {
     return /[\u3000-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/.test(String(text || ""));
   }
@@ -971,10 +975,18 @@
     }
 
     // CoreText / NSLayoutManager の基本行ボックス高さ (ascent + descent) と非スケール leading
-    const minBaseRatio = hasMono ? 1.19 : hasCjkFont ? 1.0 : 1.18;
+    // 0.5em の leading は Hiragino の hhea lineGap 由来。名前に gothic/mincho を含むだけの
+    // 他の CJK フォント (UDEV Gothic 等) は自前の CJK グリフを持ち、Hiragino 代替の leading も付かない
+    const hasHiraginoFont = runs.length > 0
+      ? runs.some((r) => isHiraginoFont(r?.fontName))
+      : isHiraginoFont(para.fontName);
+    const otherCjkFont = hasCjkFont && !hasHiraginoFont;
+    const minBaseRatio = hasMono ? 1.19 : hasHiraginoFont ? 1.0 : 1.18;
     const baseAscDesc = Math.max(lineAscent + lineDescent, maxFs * minBaseRatio);
-    const leadingPx = hasCjkFont
+    const leadingPx = hasHiraginoFont
       ? maxFs * 0.5
+      : otherCjkFont
+      ? 0
       : hasCjk
       ? Math.max(0, maxFs * 0.5 - Math.max(0, lineDescent - maxFs * 0.12))
       : 0;

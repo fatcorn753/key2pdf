@@ -1692,3 +1692,68 @@ Deno.test("CanvasRenderer: lineSpacing未指定の段落は抽出器既定のlin
     globalThis.OffscreenCanvas = originalOffscreen;
   }
 });
+
+Deno.test("CanvasRenderer: Hiragino以外のCJKフォント (UDEV Gothic等) には Hiragino の 0.5em leading を足さない", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  const para = (text, fontName) => ({
+    align: "left",
+    lineHeight: 1.2,
+    fontSize: 48,
+    fontName,
+    runs: [{ text, fontSize: 48, fontName, color: "#000000" }],
+  });
+  const textItem = (id, x, paragraphs) => ({
+    id,
+    kind: "text",
+    zIndex: 0,
+    x,
+    y: 100,
+    resolvedX: x,
+    resolvedY: 100,
+    width: 600,
+    height: 0,
+    geomWidth: 600,
+    geomHeight: 0,
+    hasExplicitBox: false,
+    align: "left",
+    verticalAlign: "top",
+    padding: { top: 4, right: 4, bottom: 4, left: 4 },
+    paragraphs,
+  });
+
+  try {
+    const doc = {
+      scenes: [{
+        width: 1920,
+        height: 1080,
+        items: [
+          textItem("udev", 100, [
+            para("<html>", "UDEVGothic-Regular"),
+            para("ラジオボタン", "UDEVGothic-Regular"),
+          ]),
+          textItem("hira", 1000, [
+            para("あいう", "HiraginoSans-W3"),
+            para("えおか", "HiraginoSans-W3"),
+          ]),
+        ],
+      }],
+    };
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    const yOf = (text) => ops.find((o) => o.type === "fillText" && o.text === text)?.y;
+    const udevPitch = yOf("ラジオボタン") - yOf("<html>");
+    const hiraPitch = yOf("えおか") - yOf("あいう");
+
+    // UDEV Gothic: 欧文と同じ基本行高 (48 * 1.18)。0.5em を足すと 72 になり下端からはみ出す
+    assert.ok(Math.abs(udevPitch - 48 * 1.18) < 0.01, `udev pitch=${udevPitch}`);
+    // Hiragino は従来どおり lineGap 0.5em 込み (48 * 1.5)
+    assert.ok(Math.abs(hiraPitch - 48 * 1.5) < 0.01, `hira pitch=${hiraPitch}`);
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
