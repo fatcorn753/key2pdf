@@ -1627,3 +1627,68 @@ Deno.test("RichKeynoteExtractor & CanvasRenderer: lineSpacing倍数<1.0で上飛
     globalThis.OffscreenCanvas = originalOffscreen;
   }
 });
+
+Deno.test("CanvasRenderer: lineSpacing未指定の段落は抽出器既定のlineHeight=1.2で行送りを伸ばさない (issue #9)", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  // 抽出器は lineSpacing が無い段落にも lineHeight: 1.2 を補う。Menlo 48pt の 2 段落を組み、
+  // 未指定 (Keynote 既定 1.0 倍) と明示 1.2 倍の行送りを比べる
+  const monoPara = (text, extra = {}) => ({
+    align: "left",
+    lineHeight: 1.2,
+    fontSize: 48,
+    fontName: "Menlo-Regular",
+    ...extra,
+    runs: [{ text, fontSize: 48, fontName: "Menlo-Regular", color: "#000000" }],
+  });
+  const textItem = (id, x, paragraphs) => ({
+    id,
+    kind: "text",
+    zIndex: 0,
+    x,
+    y: 100,
+    resolvedX: x,
+    resolvedY: 100,
+    width: 600,
+    height: 0,
+    geomWidth: 600,
+    geomHeight: 0,
+    hasExplicitBox: false,
+    align: "left",
+    verticalAlign: "top",
+    padding: { top: 4, right: 4, bottom: 4, left: 4 },
+    paragraphs,
+  });
+
+  try {
+    const doc = {
+      scenes: [{
+        width: 1920,
+        height: 1080,
+        items: [
+          textItem("implicit", 100, [monoPara("AAA"), monoPara("BBB")]),
+          textItem("explicit", 1000, [
+            monoPara("CCC", { lineSpacing: { mode: 0, amount: 1.2 } }),
+            monoPara("DDD", { lineSpacing: { mode: 0, amount: 1.2 } }),
+          ]),
+        ],
+      }],
+    };
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    const yOf = (text) => ops.find((o) => o.type === "fillText" && o.text === text)?.y;
+    const implicitPitch = yOf("BBB") - yOf("AAA");
+    const explicitPitch = yOf("DDD") - yOf("CCC");
+
+    // 等幅の自然行高 (48 * 1.19 = 57.12) のまま。1.2 倍 (68.54) に伸びると吹き出しと重なる
+    assert.ok(Math.abs(implicitPitch - 48 * 1.19) < 0.01, `implicit pitch=${implicitPitch}`);
+    // 明示された 1.2 倍は従来どおり反映する
+    assert.ok(Math.abs(explicitPitch - 48 * 1.19 * 1.2) < 0.01, `explicit pitch=${explicitPitch}`);
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});

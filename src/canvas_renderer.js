@@ -981,11 +981,9 @@
 
     const ls = para.lineSpacing;
     const mode = Number.isFinite(ls?.mode) ? Number(ls.mode) : 0;
-    const rawAmt = Number.isFinite(ls?.amount)
-      ? Number(ls.amount)
-      : Number.isFinite(para.lineHeight) && Number(para.lineHeight) > 0
-      ? Number(para.lineHeight)
-      : 1.2;
+    // lineSpacing 未指定の段落は Keynote の既定 (相対 1.0 倍) で組む。
+    // para.lineHeight は抽出器が未指定時にも 1.2 を補うため、倍率として使うと行送りが 2 割伸びる (issue #9)
+    const rawAmt = Number.isFinite(ls?.amount) ? Number(ls.amount) : 1.0;
 
     const naturalH = baseAscDesc + leadingPx;
     let lineHeightPx = naturalH;
