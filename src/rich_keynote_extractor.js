@@ -381,19 +381,25 @@
     if (pp.lineSpacingNull === true) {
       delete next.lineHeight;
       delete next.lineSpacing;
-    } else if (pp.lineSpacing && Number.isFinite(pp.lineSpacing.amount)) {
-      const mode = Number.isFinite(pp.lineSpacing.mode) ? Number(pp.lineSpacing.mode) : 0;
-      const amount = Number(pp.lineSpacing.amount);
-      if (mode === 0) {
-        if (amount > 0) {
-          next.lineHeight = amount;
-          next.lineSpacing = { mode: 0, amount };
+    } else if (pp.lineSpacing && typeof pp.lineSpacing === "object") {
+      if (Number.isFinite(pp.lineSpacing.amount)) {
+        const mode = Number.isFinite(pp.lineSpacing.mode) ? Number(pp.lineSpacing.mode) : 0;
+        const amount = Number(pp.lineSpacing.amount);
+        if (mode === 0) {
+          if (amount > 0) {
+            next.lineHeight = amount;
+            next.lineSpacing = { mode: 0, amount };
+          }
+        } else if (mode >= 1 && mode <= 4 && amount >= 0) {
+          next.lineSpacing = { mode, amount };
+          if (mode === 2 && amount > 0) {
+            delete next.lineHeight;
+          }
         }
-      } else if (mode >= 1 && mode <= 4 && amount >= 0) {
-        next.lineSpacing = { mode, amount };
-        if (mode === 2 && amount > 0) {
-          delete next.lineHeight;
-        }
+      } else {
+        // Keynote のデフォルト lineSpacing: {} は倍率 1.0 を意味する
+        next.lineHeight = 1.0;
+        next.lineSpacing = { mode: 0, amount: 1.0 };
       }
     }
     if (Number.isFinite(pp.spaceBefore)) next.spaceBefore = Number(pp.spaceBefore);
@@ -624,7 +630,7 @@
 
       return {
         align: pStyle.align || baseStyle.align || "left",
-        lineHeight: pStyle.lineHeight || baseStyle.lineHeight || 1.2,
+        lineHeight: pStyle.lineHeight || baseStyle.lineHeight || 1.0,
         lineSpacing: pStyle.lineSpacing || baseStyle.lineSpacing || null,
         spaceBefore: Number(pStyle.spaceBefore || 0),
         spaceAfter: Number(pStyle.spaceAfter || 0),
@@ -700,7 +706,7 @@
       plainText: isSlideNumOnly ? rawText : rawText.replace(/\uFFFC/g, ""),
       paragraphs,
       align: baseStyle.align || "left",
-      lineHeight: baseStyle.lineHeight || 1.2,
+      lineHeight: baseStyle.lineHeight || 1.0,
       lineSpacing: baseStyle.lineSpacing || null,
       fontSize: baseStyle.fontSize || options.defaultFontSize || 24,
       color: baseStyle.color || "#000000",
