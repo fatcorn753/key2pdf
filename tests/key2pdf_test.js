@@ -1419,3 +1419,154 @@ Deno.test("CanvasRenderer: ベジェパス描画・ダーク背景白文字維�
     globalThis.OffscreenCanvas = originalOffscreen;
   }
 });
+
+Deno.test("RichKeynoteExtractor & CanvasRenderer: geomHeight===0 の verticalAlign middle/bottom が上端基準を維持して上ズレしない", async () => {
+  const originalParser = globalThis.ManabaExtIworkParser;
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  const objects = new Map([
+    ["doc", {
+      messages: [{
+        info: { type: 2 },
+        data: {
+          size: { width: 1920, height: 1080 },
+          slideTree: { slides: [{ identifier: "n1" }] },
+        },
+      }],
+    }],
+    ["n1", { messages: [{ info: { type: 4 }, data: { slide: { identifier: "s1" } } }] }],
+    ["s1", {
+      messages: [{
+        info: { type: 5 },
+        data: {
+          drawablesZOrder: [
+            { identifier: "bgShape" },
+            { identifier: "lblMid" },
+            { identifier: "lblTwoLine" },
+          ],
+        },
+      }],
+    }],
+    ["midStyle", {
+      messages: [{
+        info: { type: 2025 },
+        data: { shapeProperties: { verticalAlignment: 1, paddingNull: true } },
+      }],
+    }],
+    ["bgStyle", {
+      messages: [{
+        info: { type: 2025 },
+        data: { shapeProperties: { fill: { color: { r: 0.85, g: 0.95, b: 0.88, a: 1 } } } },
+      }],
+    }],
+    ["bgShape", {
+      messages: [{
+        info: { type: 2011 },
+        data: {
+          super: {
+            super: {
+              geometry: { position: { x: 100, y: 200 }, size: { width: 320, height: 90 } },
+              style: { identifier: "bgStyle" },
+            },
+          },
+          isTextBox: false,
+        },
+      }],
+    }],
+    ["stOne", {
+      messages: [{
+        info: { type: 2001 },
+        data: { text: ["作ってください"] },
+      }],
+    }],
+    ["stTwo", {
+      messages: [{
+        info: { type: 2001 },
+        data: { text: ["※順序に注意\n逆にすると動きません"] },
+      }],
+    }],
+    ["lblMid", {
+      messages: [{
+        info: { type: 2011 },
+        data: {
+          super: {
+            super: {
+              geometry: { position: { x: 100, y: 200 }, size: { width: 240, height: 0 } },
+              style: { identifier: "midStyle" },
+            },
+            pathsource: { bezierPathSource: { naturalSize: { width: 240, height: 40 } } },
+          },
+          ownedStorage: { identifier: "stOne" },
+          isTextBox: true,
+        },
+      }],
+    }],
+    ["lblTwoLine", {
+      messages: [{
+        info: { type: 2011 },
+        data: {
+          super: {
+            super: {
+              geometry: { position: { x: 100, y: 400 }, size: { width: 300, height: 0 } },
+              style: { identifier: "midStyle" },
+            },
+            pathsource: { bezierPathSource: { naturalSize: { width: 300, height: 80 } } },
+          },
+          ownedStorage: { identifier: "stTwo" },
+          isTextBox: true,
+        },
+      }],
+    }],
+  ]);
+
+  globalThis.ManabaExtIworkParser = {
+    __decodeRaw() {
+      return Promise.resolve({
+        zip: { files: {} },
+        limits: {},
+        objects,
+        decodedMessages: objects.size,
+        skippedFrames: 0,
+        helpers: {
+          findDataFile: () => null,
+          parseChart: () => null,
+          parseTableRows: () => [],
+        },
+      });
+    },
+  };
+
+  try {
+    const doc = await RichKeynoteExtractor.extractDocument(new Uint8Array([1, 2, 3]));
+    const items = doc.scenes[0].items;
+    const one = items.find((i) => i.id === "text-lblMid");
+    const two = items.find((i) => i.id === "text-lblTwoLine");
+    assert.equal(one.resolvedY, 200);
+    assert.equal(two.resolvedY, 400);
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    const opOne = ops.find((o) => o.type === "fillText" && o.text === "作ってください");
+    const opTwo1 = ops.find((o) => o.type === "fillText" && o.text === "※順序に注意");
+    const opTwo2 = ops.find((o) => o.type === "fillText" && o.text === "逆にすると動きません");
+    assert.ok(opOne && opTwo1 && opTwo2);
+
+    // 1行目・2行目いずれもボックス上端 (y=200 / y=400) より上に飛び出さず、ベースラインがボックス内に収まる
+    // 24px の ascent (~20.4px) なので baselineY >= boxTop + 20
+    assert.ok(opOne.y >= 220 && opOne.y <= 240, `expected opOne.y in [220,240], got ${opOne.y}`);
+    assert.ok(
+      opTwo1.y >= 420 && opTwo1.y <= 440,
+      `expected opTwo1.y in [420,440], got ${opTwo1.y}`,
+    );
+    assert.ok(
+      opTwo2.y > opTwo1.y && opTwo2.y <= 480,
+      `expected opTwo2.y in (opTwo1.y,480], got ${opTwo2.y}`,
+    );
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
