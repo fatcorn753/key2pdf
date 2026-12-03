@@ -700,6 +700,17 @@
     if (currentRuns.length > 0 || paragraphs.length === 0) {
       const pStyle = currentParaStyle || baseStyle;
       paragraphs.push(buildParagraph(pStyle, currentRuns, {}, paraStartCharIndex));
+    } else if (rawText.endsWith("\n")) {
+      // 末尾の改行の後ろは Keynote では空段落として 1 行分の高さを持つ。
+      // 落とすと中央/下揃えの自動高さボックスが半行/1行ずれる
+      const lastIdx = rawText.length - 1;
+      const pStyle = resolveCharParaStyle(
+        un,
+        findParaStyleIdAt(paraEntries, lastIdx) || baseParaId,
+      );
+      const cId = findStyleIdAt(charEntries, lastIdx);
+      const cStyle = cId ? resolveCharParaStyle(un, cId) : {};
+      paragraphs.push(buildParagraph(pStyle, [], cStyle, rawText.length));
     }
 
     return {

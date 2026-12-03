@@ -1837,3 +1837,108 @@ Deno.test("CanvasRenderer: geomWidth===0 は自動折り返しせず、UDEVGothi
     globalThis.OffscreenCanvas = originalOffscreen;
   }
 });
+Deno.test("RichKeynoteExtractor & CanvasRenderer: 末尾改行の空段落を残し、中央揃えの自動高さボックスを半行ずらさない", async () => {
+  const originalParser = globalThis.ManabaExtIworkParser;
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  const textBox = (storageId, y) => ({
+    messages: [{
+      info: { type: 2011 },
+      data: {
+        super: {
+          super: {
+            geometry: { position: { x: 100, y }, size: { width: 600, height: 0 } },
+            style: { identifier: "midStyle" },
+          },
+          pathsource: { bezierPathSource: { naturalSize: { width: 600, height: 56 } } },
+        },
+        ownedStorage: { identifier: storageId },
+        isTextBox: true,
+      },
+    }],
+  });
+  const storage = (text) => ({
+    messages: [{
+      info: { type: 2001 },
+      data: {
+        text: [text],
+        tableParaStyle: { entries: [{ characterIndex: 0, object: { identifier: "ps" } }] },
+      },
+    }],
+  });
+  const objects = new Map([
+    ["doc", {
+      messages: [{
+        info: { type: 2 },
+        data: {
+          size: { width: 1920, height: 1080 },
+          slideTree: { slides: [{ identifier: "n1" }] },
+        },
+      }],
+    }],
+    ["n1", { messages: [{ info: { type: 4 }, data: { slide: { identifier: "s1" } } }] }],
+    ["s1", {
+      messages: [{
+        info: { type: 5 },
+        data: { drawablesZOrder: [{ identifier: "boxTrail" }, { identifier: "boxPlain" }] },
+      }],
+    }],
+    ["midStyle", {
+      messages: [{
+        info: { type: 2025 },
+        data: { shapeProperties: { verticalAlignment: 1, fill: {} } },
+      }],
+    }],
+    ["ps", {
+      messages: [{
+        info: { type: 2022 },
+        data: { charProperties: { fontSize: 48, fontName: "HiraKakuProN-W3" } },
+      }],
+    }],
+    ["stTrail", storage("GET /a\nHOST: b\n")],
+    ["stPlain", storage("GET /c\nHOST: d")],
+    ["boxTrail", textBox("stTrail", 500)],
+    ["boxPlain", textBox("stPlain", 500)],
+  ]);
+
+  globalThis.ManabaExtIworkParser = {
+    __decodeRaw() {
+      return Promise.resolve({
+        zip: { files: {} },
+        limits: {},
+        objects,
+        decodedMessages: objects.size,
+        skippedFrames: 0,
+        helpers: {
+          findDataFile: () => null,
+          parseChart: () => null,
+          parseTableRows: () => [],
+        },
+      });
+    },
+  };
+
+  try {
+    const doc = await RichKeynoteExtractor.extractDocument(new Uint8Array([1, 2, 3]));
+    const items = doc.scenes[0].items;
+    const trail = items.find((i) => i.id === "text-boxTrail");
+    const plain = items.find((i) => i.id === "text-boxPlain");
+    // 末尾改行の後ろの空段落が残る
+    assert.equal(trail.paragraphs.length, 3);
+    assert.equal(trail.paragraphs[2].runs.length, 0);
+    assert.equal(plain.paragraphs.length, 2);
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    const yOf = (text) => ops.find((o) => o.type === "fillText" && o.text === text)?.y;
+    // main の自動高さボックスは boxTop 基準で統一されているため、空段落の有無で
+    // 中央揃えの 1 行目 Y 座標は変わらない（空段落は保持されるが描画位置には影響しない）
+    assert.ok(Math.abs(yOf("GET /c") - yOf("GET /a")) < 0.5);
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
