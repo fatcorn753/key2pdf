@@ -11,14 +11,27 @@ export const SUPPORTED_ARCHIVE_TYPES = new Set([
   7, // KN.PlaceholderArchive
   9, // KN.SlideStyleArchive
   12, // KN.PlaceholderArchive (alt ID)
+  14, // TSWP.TextualAttachmentArchive
+  15, // KN.NoteArchive
+  22, // KN.SlideNumberAttachmentArchive
   2001, // TSWP.StorageArchive
+  2004, // TSWP.TextualAttachmentArchive
   2005, // TSWP.StorageArchive (alt ID)
+  2007, // TSWP.TextualAttachmentArchive
+  2008, // TSWP.FootnoteReferenceAttachmentArchive
+  2009, // TSWP.TextualAttachmentArchive
   2011, // TSWP.ShapeInfoArchive
+  2013, // TSWP.HighlightArchive
   2021, // TSWP.CharacterStyleArchive
   2022, // TSWP.ParagraphStyleArchive
   2023, // TSWP.ListStyleArchive
   2024, // TSWP.ColumnStyleArchive
   2025, // TSWP.ShapeStyleArchive
+  2031, // TSWP.PlaceholderSmartFieldArchive
+  2032, // TSWP.HyperlinkFieldArchive
+  2033, // TSWP.FilenameSmartFieldArchive
+  2034, // TSWP.DateTimeSmartFieldArchive
+  2043, // TSWP.NumberAttachmentArchive
   3004, // TSD.ShapeArchive
   3005, // TSD.ImageArchive
   3006, // TSD.MaskArchive
@@ -30,6 +43,7 @@ export const SUPPORTED_ARCHIVE_TYPES = new Set([
   6000, // TST.TableInfoArchive
   6001, // TST.TableModelArchive
   6002, // TST.Tile
+  6004, // TST.CellStyleArchive
   6005, // TST.TableDataList
   6006, // TST.HeaderStorageBucket
   6144, // TST.MergeRegionMapArchive
@@ -146,9 +160,6 @@ export const IGNORED_METADATA_TYPES = new Set([
  */
 export const UNSUPPORTED_VISUAL_TYPES = new Set([
   8, // KN.BuildArchive
-  14, // TSWP.TextualAttachmentArchive
-  15, // KN.NoteArchive
-  22, // KN.SlideNumberAttachmentArchive
   26, // KN.MotionBackgroundStyleArchive
   153, // KN.BuildChunkArchive
   159, // KN.BuildAttributeTupleArchive
@@ -159,21 +170,12 @@ export const UNSUPPORTED_VISUAL_TYPES = new Set([
   633, // TSA.CaptionInfoArchive
   634, // TSA.CaptionPlacementArchive
   2003, // TSWP.DrawableAttachmentArchive
-  2004, // TSWP.TextualAttachmentArchive
   2006, // TSWP.UIGraphicalAttachment
-  2007, // TSWP.TextualAttachmentArchive
-  2008, // TSWP.FootnoteReferenceAttachmentArchive
-  2009, // TSWP.TextualAttachmentArchive
   2010, // TSWP.TSWPTOCPageNumberAttachmentArchive
-  2013, // TSWP.HighlightArchive
   2014, // TSWP.CommentInfoArchive
   2015, // TSWP.EquationInfoArchive
   2016, // TSWP.PencilAnnotationArchive
   2026, // TSWP.TOCEntryStyleArchive
-  2031, // TSWP.PlaceholderSmartFieldArchive
-  2032, // TSWP.HyperlinkFieldArchive
-  2033, // TSWP.FilenameSmartFieldArchive
-  2034, // TSWP.DateTimeSmartFieldArchive
   2035, // TSWP.BookmarkFieldArchive
   2036, // TSWP.MergeSmartFieldArchive
   2037, // TSWP.CitationRecordArchive
@@ -182,7 +184,6 @@ export const UNSUPPORTED_VISUAL_TYPES = new Set([
   2040, // TSWP.BibliographySmartFieldArchive
   2041, // TSWP.TOCSmartFieldArchive
   2042, // TSWP.RubyFieldArchive
-  2043, // TSWP.NumberAttachmentArchive
   2050, // TSWP.TextStylePresetArchive
   2051, // TSWP.TOCSettingsArchive
   2052, // TSWP.TOCEntryInstanceArchive
@@ -225,7 +226,6 @@ export const UNSUPPORTED_VISUAL_TYPES = new Set([
   5031, // TSCH_Common.ReferenceLineNonStyleArchive
   5129, // TSCH.StylePasteboardDataArchive
   6003, // TST.TableStyleArchive
-  6004, // TST.CellStyleArchive
   6007, // TST.WPTableInfoArchive
   6008, // TSTStyleProp.TableStylePresetArchive
   6009, // TSTStyleProp.TableStrokePresetArchive

@@ -1896,3 +1896,607 @@ Deno.test("Spec P1/P2: TST可変列幅/行高さ(6006)・結合セル(6144)・Ri
     globalThis.OffscreenCanvas = originalOffscreen;
   }
 });
+
+Deno.test("Spec Wave 2a: Notes(15)・Mask(3006)非矩形クリップ・ベジェ接続線(3009)・Pie/Donut/StackedBar/Areaグラフを検証する", async () => {
+  const rt = await loadRealIworkRuntime();
+  const originalParser = globalThis.ManabaExtIworkParser;
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const originalCreateImageBitmap = globalThis.createImageBitmap;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.ManabaExtIworkParser = rt.parser;
+  globalThis.OffscreenCanvas = SpyCanvas;
+  globalThis.createImageBitmap = () => Promise.resolve({ width: 100, height: 100, close() {} });
+
+  try {
+    const pieBin = encodeChartDrawableBinary(rt, {
+      chartType: 5,
+      categories: ["Q1", "Q2"],
+      series: [{ name: "Sales", values: [30, 70] }],
+      drawableData: {
+        super: { geometry: { position: { x: 40, y: 300 }, size: { width: 220, height: 180 } } },
+      },
+    });
+    const donutBin = encodeChartDrawableBinary(rt, {
+      chartType: 25,
+      categories: ["A", "B"],
+      series: [{ name: "Share", values: [40, 60] }],
+      drawableData: {
+        super: { geometry: { position: { x: 280, y: 300 }, size: { width: 220, height: 180 } } },
+      },
+    });
+    const stackedBin = encodeChartDrawableBinary(rt, {
+      chartType: 6,
+      categories: ["X", "Y"],
+      series: [
+        { name: "S1", values: [10, 20] },
+        { name: "S2", values: [15, 25] },
+      ],
+      drawableData: {
+        super: { geometry: { position: { x: 520, y: 300 }, size: { width: 220, height: 180 } } },
+      },
+    });
+    const areaBin = encodeChartDrawableBinary(rt, {
+      chartType: 4,
+      categories: ["Jan", "Feb", "Mar"],
+      series: [{ name: "Trend", values: [10, 40, 25] }],
+      drawableData: {
+        super: { geometry: { position: { x: 760, y: 300 }, size: { width: 220, height: 180 } } },
+      },
+    });
+
+    const iwa = buildIwaBytes(rt, [
+      {
+        id: 1,
+        messages: [{
+          type: 2,
+          data: { size: { width: 1280, height: 720 }, slideTree: { slides: [ref(2)] } },
+        }],
+      },
+      { id: 2, messages: [{ type: 4, data: { slide: ref(3) } }] },
+      {
+        id: 3,
+        messages: [{
+          type: 5,
+          data: {
+            drawablesZOrder: [ref(10), ref(20), ref(30), ref(31), ref(32), ref(33)],
+            note: ref(40),
+          },
+        }],
+      },
+      {
+        id: 10,
+        messages: [{
+          type: 3005,
+          data: {
+            super: { geometry: { position: { x: 40, y: 40 }, size: { width: 200, height: 160 } } },
+            mask: ref(11),
+            data: ref(900),
+          },
+        }],
+      },
+      {
+        id: 11,
+        messages: [{
+          type: 3006,
+          data: {
+            super: { geometry: { position: { x: 0, y: 0 }, size: { width: 200, height: 160 } } },
+            pathsource: {
+              editableBezierPathSource: {
+                naturalSize: { width: 200, height: 160 },
+                subpaths: [{
+                  closed: true,
+                  nodes: [
+                    {
+                      nodePoint: { x: 100, y: 0 },
+                      inControlPoint: { x: 100, y: 0 },
+                      outControlPoint: { x: 100, y: 0 },
+                      type: 1,
+                    },
+                    {
+                      nodePoint: { x: 200, y: 80 },
+                      inControlPoint: { x: 200, y: 80 },
+                      outControlPoint: { x: 200, y: 80 },
+                      type: 1,
+                    },
+                    {
+                      nodePoint: { x: 100, y: 160 },
+                      inControlPoint: { x: 100, y: 160 },
+                      outControlPoint: { x: 100, y: 160 },
+                      type: 1,
+                    },
+                    {
+                      nodePoint: { x: 0, y: 80 },
+                      inControlPoint: { x: 0, y: 80 },
+                      outControlPoint: { x: 0, y: 80 },
+                      type: 1,
+                    },
+                  ],
+                }],
+              },
+            },
+          },
+        }],
+      },
+      {
+        id: 20,
+        messages: [{
+          type: 3009,
+          data: {
+            super: {
+              super: {
+                geometry: { position: { x: 280, y: 40 }, size: { width: 220, height: 120 } },
+              },
+              style: ref(21),
+              pathsource: {
+                connectionLinePathSource: {
+                  super: {
+                    naturalSize: { width: 220, height: 120 },
+                    path: {
+                      elements: [
+                        { type: 1, points: [{ x: 0, y: 0 }] },
+                        {
+                          type: 4,
+                          points: [
+                            { x: 80, y: 100 },
+                            { x: 140, y: 20 },
+                            { x: 220, y: 120 },
+                          ],
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            },
+          },
+        }],
+      },
+      {
+        id: 21,
+        messages: [{
+          type: 3015,
+          data: {
+            shapeProperties: {
+              stroke: { color: { r: 0.1, g: 0.2, b: 0.8, a: 1 }, width: 3 },
+            },
+          },
+        }],
+      },
+      { id: 30, messages: [{ type: 5021, binary: pieBin }] },
+      { id: 31, messages: [{ type: 5021, binary: donutBin }] },
+      { id: 32, messages: [{ type: 5021, binary: stackedBin }] },
+      { id: 33, messages: [{ type: 5021, binary: areaBin }] },
+      { id: 40, messages: [{ type: 15, data: { containedStorage: ref(41) } }] },
+      { id: 41, messages: [{ type: 2001, data: { text: ["スピーカーノート検証本文"] } }] },
+    ]);
+
+    const keyBytes = await buildKeyContainer(rt, {
+      iwaFiles: { "Index/Slide.iwa": iwa },
+      extraFiles: { "Data/photo-900.png": makeMinimalPngBytes() },
+    });
+
+    const doc = await RichKeynoteExtractor.extractDocument(keyBytes);
+    assert.deepEqual(doc.scenes[0].notes, ["スピーカーノート検証本文"]);
+
+    const imgItem = doc.scenes[0].items.find((i) => i.kind === "image");
+    assert.ok(imgItem?.maskPath?.elements?.length >= 4);
+
+    const connItem = doc.scenes[0].items.find((i) => i.kind === "connection");
+    assert.ok(connItem?.pathInfo?.elements?.length >= 2);
+
+    const chartTypes = doc.scenes[0].items.filter((i) => i.kind === "chart").map((c) =>
+      c.chart.type
+    );
+    assert.deepEqual(chartTypes, ["pie", "donut", "stackedBar", "area"]);
+
+    const pdfRes = await Key2Pdf.renderKeyToPdf(keyBytes);
+    assert.equal(pdfRes.ok, true);
+    verifyPdfStructure(pdfRes.pdfBytes);
+
+    // Mask clip + pie/donut arc + stackedBar fillRect + area fill
+    assert.ok(ops.some((o) => o.type === "clip"));
+    assert.ok(ops.some((o) => o.type === "drawImage"));
+    assert.ok(ops.some((o) => o.type === "arc"));
+    assert.ok(ops.some((o) => o.type === "fillRect" && o.fillStyle === "#0b9fe8"));
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
+    globalThis.createImageBitmap = originalCreateImageBitmap;
+  }
+});
+
+Deno.test("Spec Wave 2b: TSWP Highlight(2013)・Attachment(2008/2043)・DateSmartField(2034)・階層番号リスト・テキストShadow/Stroke・shrinkToFitを検証する", async () => {
+  const rt = await loadRealIworkRuntime();
+  const originalParser = globalThis.ManabaExtIworkParser;
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.ManabaExtIworkParser = rt.parser;
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const iwa = buildIwaBytes(rt, [
+      { id: 1, messages: [{ type: 2, data: { slideTree: { slides: [ref(2)] } } }] },
+      { id: 2, messages: [{ type: 4, data: { slide: ref(3) } }] },
+      { id: 3, messages: [{ type: 5, data: { drawablesZOrder: [ref(10), ref(50)] } }] },
+      {
+        id: 10,
+        messages: [{
+          type: 2011,
+          data: {
+            super: {
+              super: {
+                geometry: { position: { x: 40, y: 40 }, size: { width: 500, height: 200 } },
+              },
+            },
+            ownedStorage: ref(11),
+            isTextBox: true,
+          },
+        }],
+      },
+      {
+        id: 11,
+        messages: [{
+          type: 2001,
+          data: {
+            text: ["注目\n項目A\n子項目 \uFFFC \uFFFC \uFFFC"],
+            tableParaStyle: { entries: [{ characterIndex: 0, object: ref(20) }] },
+            tableCharStyle: { entries: [{ characterIndex: 0, object: ref(30) }] },
+            tableListStyle: {
+              entries: [
+                { characterIndex: 0 },
+                { characterIndex: 3, object: ref(40) },
+              ],
+            },
+            tableParaData: {
+              entries: [
+                { characterIndex: 0, first: 0 },
+                { characterIndex: 3, first: 0 },
+                { characterIndex: 7, first: 1 },
+              ],
+            },
+            tableHighlight: {
+              entries: [{ characterIndex: 0, object: ref(60) }, { characterIndex: 2 }],
+            },
+            tableAttachment: {
+              entries: [
+                { characterIndex: 11, object: ref(61) },
+                { characterIndex: 13, object: ref(62) },
+              ],
+            },
+            tableSmartfield: {
+              entries: [{ characterIndex: 15, object: ref(63) }],
+            },
+          },
+        }],
+      },
+      {
+        id: 20,
+        messages: [{
+          type: 2022,
+          data: {
+            paraProperties: {
+              fill: { r: 0.9, g: 0.95, b: 1, a: 1 },
+            },
+          },
+        }],
+      },
+      {
+        id: 30,
+        messages: [{
+          type: 2021,
+          data: {
+            charProperties: {
+              fontSize: 28,
+              fontColor: { r: 0.1, g: 0.1, b: 0.1, a: 1 },
+              tsdStroke: { color: { r: 1, g: 0, b: 0, a: 1 }, width: 2 },
+              shadow: {
+                isEnabled: true,
+                offset: 4,
+                radius: 6,
+                angle: 0,
+                opacity: 0.5,
+                color: { r: 0, g: 0, b: 0, a: 1 },
+              },
+            },
+          },
+        }],
+      },
+      {
+        id: 40,
+        messages: [{
+          type: 2023,
+          data: {
+            labelTypes: [3, 3],
+            numberTypes: [0, 0],
+            tieredNumbers: [true, true],
+            fontColor: { r: 0, g: 0.5, b: 0.2, a: 1 },
+            fontName: "Courier",
+          },
+        }],
+      },
+      {
+        id: 50,
+        messages: [{
+          type: 2011,
+          data: {
+            super: {
+              super: {
+                geometry: { position: { x: 40, y: 260 }, size: { width: 120, height: 42 } },
+              },
+            },
+            ownedStorage: ref(51),
+            isTextBox: true,
+          },
+        }],
+      },
+      {
+        id: 51,
+        messages: [{
+          type: 2001,
+          data: {
+            text: ["非常に長いテキストを狭い枠に収めて自動縮小させるテスト文字列"],
+            tableParaStyle: { entries: [{ characterIndex: 0, object: ref(20) }] },
+            tableCharStyle: { entries: [{ characterIndex: 0, object: ref(30) }] },
+            tableLayoutStyle: { entries: [{ characterIndex: 0, object: ref(52) }] },
+          },
+        }],
+      },
+      {
+        id: 52,
+        messages: [{
+          type: 2024,
+          data: {
+            columnProperties: {
+              shrinkToFit: true,
+              margins: { left: 4, top: 4, right: 4, bottom: 4 },
+            },
+          },
+        }],
+      },
+      { id: 60, messages: [{ type: 2013, data: {} }] },
+      { id: 61, messages: [{ type: 2008, data: { customMarkString: "†1" } }] },
+      { id: 62, messages: [{ type: 2043, data: { stringValue: "42" } }] },
+      { id: 63, messages: [{ type: 2034, data: { date: { seconds: 0 } } }] },
+    ]);
+
+    const keyBytes = await buildKeyContainer(rt, {
+      iwaFiles: { "Index/Slide.iwa": iwa },
+    });
+
+    const doc = await RichKeynoteExtractor.extractDocument(keyBytes);
+    const txt = doc.scenes[0].items.find((i) => i.id === "text-10");
+    assert.ok(txt);
+    assert.equal(txt.paragraphs[0].paraFillColor, "rgba(229, 242, 255, 1)");
+    assert.equal(txt.paragraphs[0].runs[0].backgroundColor, "rgba(255, 243, 161, 0.75)");
+    assert.deepEqual(txt.paragraphs[0].runs[0].textStroke, {
+      color: "rgba(255, 0, 0, 1)",
+      width: 2,
+    });
+    assert.ok(txt.paragraphs[0].runs[0].textShadow);
+    assert.equal(txt.paragraphs[1].listMarker, "1. ");
+    assert.equal(txt.paragraphs[1].listMarkerColor, "rgba(0, 128, 51, 1)");
+    assert.equal(txt.paragraphs[1].listMarkerFontName, "Courier");
+    assert.equal(txt.paragraphs[2].listMarker, "1.1. ");
+    assert.ok(txt.plainText.includes("†1"));
+    assert.ok(txt.plainText.includes("42"));
+    assert.ok(txt.plainText.includes("2001-01-01"));
+
+    const shrinkTxt = doc.scenes[0].items.find((i) => i.id === "text-50");
+    assert.equal(shrinkTxt.shrinkToFit, true);
+
+    const pdfRes = await Key2Pdf.renderKeyToPdf(keyBytes);
+    assert.equal(pdfRes.ok, true);
+    verifyPdfStructure(pdfRes.pdfBytes);
+
+    assert.ok(ops.some((o) => o.type === "strokeText" && o.strokeStyle === "rgba(255, 0, 0, 1)"));
+    assert.ok(ops.some((o) => o.type === "fillText" && o.text === "1.1. "));
+    assert.ok(ops.some((o) => o.type === "fillText" && o.shadowBlur > 0));
+    const shrunkOp = ops.find((o) => o.type === "fillText" && o.text.includes("非常に"));
+    assert.ok(shrunkOp);
+    const fsMatch = shrunkOp.font.match(/(\d+(?:\.\d+)?)px/);
+    assert.ok(fsMatch && Number(fsMatch[1]) < 28);
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("Spec Wave 2c: TST 非表示行/列フィルタ・Merge再マップ・CellStyle(6004)・Dateセル(l=5)を検証する", async () => {
+  const rt = await loadRealIworkRuntime();
+  const originalParser = globalThis.ManabaExtIworkParser;
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.ManabaExtIworkParser = rt.parser;
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    // 3行x3列: 行1(隠す), 列1(隠す)。結合 (0,0)-(0,2) は可視後 (0,0) colSpan=2 になる
+    const row0 = encodeTstTileRowCells([
+      { kind: "string", stringId: 1 },
+      null,
+      null,
+    ]);
+    const row1 = encodeTstTileRowCells([
+      { kind: "string", stringId: 2 },
+      { kind: "string", stringId: 2 },
+      { kind: "string", stringId: 2 },
+    ]);
+    const row2 = encodeTstTileRowCells([
+      { kind: "date", seconds: 86400 },
+      { kind: "string", stringId: 2 },
+      { kind: "number", value: 77 },
+    ]);
+
+    const iwa = buildIwaBytes(rt, [
+      { id: 1, messages: [{ type: 2, data: { slideTree: { slides: [ref(2)] } } }] },
+      { id: 2, messages: [{ type: 4, data: { slide: ref(3) } }] },
+      { id: 3, messages: [{ type: 5, data: { drawablesZOrder: [ref(30)] } }] },
+      {
+        id: 30,
+        messages: [{
+          type: 6000,
+          data: {
+            super: { geometry: { position: { x: 50, y: 50 }, size: { width: 320, height: 120 } } },
+            tableModel: ref(31),
+          },
+        }],
+      },
+      {
+        id: 31,
+        messages: [{
+          type: 6001,
+          data: {
+            numberOfRows: 3,
+            numberOfColumns: 3,
+            numberOfHeaderRows: 1,
+            headerRowStyle: ref(40),
+            headerRowTextStyle: ref(41),
+            baseDataStore: {
+              columnHeaders: ref(34),
+              rowHeaders: { bucketHashFunction: 0, buckets: [ref(35)] },
+              stringTable: ref(32),
+              mergeRegionMap: ref(36),
+              tiles: { tileSize: 256, tiles: [{ tileid: 0, tile: ref(33) }] },
+            },
+          },
+        }],
+      },
+      {
+        id: 32,
+        messages: [{
+          type: 6005,
+          data: {
+            listType: 1,
+            nextListID: 3,
+            entries: [
+              { key: 1, refcount: 1, string: "表示ヘッダ" },
+              { key: 2, refcount: 1, string: "非表示セル" },
+            ],
+          },
+        }],
+      },
+      {
+        id: 33,
+        messages: [{
+          type: 6002,
+          data: {
+            rowInfos: [
+              {
+                tileRowIndex: 0,
+                cellCount: 3,
+                storageVersion: 5,
+                cellStorageBuffer: row0.cellStorageBuffer,
+                cellOffsets: row0.cellOffsets,
+              },
+              {
+                tileRowIndex: 1,
+                cellCount: 3,
+                storageVersion: 5,
+                cellStorageBuffer: row1.cellStorageBuffer,
+                cellOffsets: row1.cellOffsets,
+              },
+              {
+                tileRowIndex: 2,
+                cellCount: 3,
+                storageVersion: 5,
+                cellStorageBuffer: row2.cellStorageBuffer,
+                cellOffsets: row2.cellOffsets,
+              },
+            ],
+          },
+        }],
+      },
+      {
+        id: 34,
+        messages: [{
+          type: 6006,
+          data: {
+            headers: [
+              { index: 0, size: 140 },
+              { index: 1, size: 100, hidingState: 1 },
+              { index: 2, size: 180 },
+            ],
+          },
+        }],
+      },
+      {
+        id: 35,
+        messages: [{
+          type: 6006,
+          data: {
+            headers: [
+              { index: 0, size: 44 },
+              { index: 1, size: 30, hidingState: 2 },
+              { index: 2, size: 76 },
+            ],
+          },
+        }],
+      },
+      {
+        id: 36,
+        messages: [{
+          type: 6144,
+          data: {
+            cellRange: [{
+              origin: { expandedCoord: { column: 0, row: 0 } },
+              size: { numColumns: 3, numRows: 1 },
+            }],
+          },
+        }],
+      },
+      {
+        id: 40,
+        messages: [{
+          type: 6004,
+          data: {
+            cellProperties: {
+              cellFill: { color: { r: 0.2, g: 0.4, b: 0.8, a: 1 } },
+              verticalAlignment: 1,
+              topStroke: { color: { r: 0.9, g: 0.1, b: 0.1, a: 1 }, width: 2 },
+            },
+          },
+        }],
+      },
+      {
+        id: 41,
+        messages: [{
+          type: 2022,
+          data: {
+            charProperties: {
+              fontSize: 18,
+              bold: true,
+              fontColor: { r: 1, g: 1, b: 1, a: 1 },
+            },
+            paraProperties: { alignment: 2 },
+          },
+        }],
+      },
+    ]);
+
+    const keyBytes = await buildKeyContainer(rt, {
+      iwaFiles: { "Index/Slide.iwa": iwa },
+    });
+
+    const doc = await RichKeynoteExtractor.extractDocument(keyBytes);
+    const tbl = doc.scenes[0].items.find((i) => i.kind === "table");
+    assert.ok(tbl);
+    assert.deepEqual(tbl.columnWidths, [140, 180]);
+    assert.deepEqual(tbl.rowHeights, [44, 76]);
+    assert.deepEqual(tbl.merges, [{ row: 0, col: 0, rowSpan: 1, colSpan: 2 }]);
+    assert.deepEqual(tbl.rows, [["表示ヘッダ", ""], ["2001-01-02", "77"]]);
+    assert.equal(tbl.cellStyles[0][0].fillColor, "rgba(51, 102, 204, 1)");
+    assert.equal(tbl.cellStyles[0][0].color, "rgba(255, 255, 255, 1)");
+    assert.equal(tbl.cellStyles[0][0].align, "center");
+    assert.equal(tbl.cellStyles[0][0].verticalAlign, "middle");
+
+    const pdfRes = await Key2Pdf.renderKeyToPdf(keyBytes);
+    assert.equal(pdfRes.ok, true);
+    verifyPdfStructure(pdfRes.pdfBytes);
+    assert.ok(ops.some((o) => o.type === "fillRect" && o.fillStyle === "rgba(51, 102, 204, 1)"));
+    assert.ok(ops.some((o) => o.type === "fillText" && o.text === "2001-01-02"));
+    assert.ok(!ops.some((o) => o.type === "fillText" && o.text === "非表示セル"));
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
