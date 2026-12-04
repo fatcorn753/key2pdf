@@ -378,6 +378,13 @@ export function encodeTstTileRowCells(cells) {
       rec[1] = 6;
       dv.setUint32(8, 2, true);
       dv.setFloat64(12, cell.value ? 1 : 0, true);
+    } else if (cell.kind === "richText") {
+      rec = new Uint8Array(16);
+      const dv = new DataView(rec.buffer);
+      rec[0] = 5;
+      rec[1] = 9;
+      dv.setUint32(8, 8, true); // t & 8 => richTextId
+      dv.setUint32(12, cell.richTextId >>> 0, true);
     } else {
       throw new Error(`Unsupported cell kind: ${cell.kind}`);
     }

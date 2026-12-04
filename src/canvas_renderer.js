@@ -91,7 +91,10 @@
   }
 
   function buildFont(run) {
-    const fontSize = Math.max(10, Number(run?.fontSize) || 22);
+    const baseSize = Math.max(10, Number(run?.fontSize) || 22);
+    const fontSize = run?.superscript === 1 || run?.superscript === 2
+      ? Math.max(8, Math.round(baseSize * 0.65))
+      : baseSize;
     const fn = String(run?.fontName || "");
     const isItalic = Boolean(run?.italic) || /(?:italic|oblique)/i.test(fn);
     const italic = isItalic ? "italic " : "";
@@ -337,6 +340,70 @@
     ctx.restore();
   }
 
+  function multiplyColorAlpha(color, factor) {
+    if (!Number.isFinite(factor) || factor >= 1) return color;
+    const m = String(color || "").match(
+      /rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i,
+    );
+    if (!m) return color;
+    const a = (m[4] !== undefined ? Number(m[4]) : 1) * Math.max(0, factor);
+    return `rgba(${m[1]}, ${m[2]}, ${m[3]}, ${Number(a.toFixed(3))})`;
+  }
+
+  function applyCanvasShadow(ctx, shadow) {
+    if (!shadow) return;
+    const rad = (-(Number(shadow.angle) || 0) * Math.PI) / 180;
+    const off = Number(shadow.offset) || 0;
+    ctx.shadowColor = shadow.color || "rgba(0, 0, 0, 0.35)";
+    ctx.shadowBlur = Math.max(0, Number(shadow.radius) || 0);
+    ctx.shadowOffsetX = Math.cos(rad) * off;
+    ctx.shadowOffsetY = Math.sin(rad) * off;
+  }
+
+  function clearCanvasShadow(ctx) {
+    ctx.shadowColor = "transparent";
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 0;
+  }
+
+  function drawBitmapWithTechnique(ctx, bitmap, fillImage, rx, ry, absW, absH) {
+    if (!bitmap || absW <= 0 || absH <= 0) return;
+    const tech = Number(fillImage?.technique ?? 3);
+    const imgW = Number(bitmap.width || fillImage?.fillWidth || absW) || absW;
+    const imgH = Number(bitmap.height || fillImage?.fillHeight || absH) || absH;
+    if (tech === 1) {
+      // Stretch
+      ctx.drawImage(bitmap, rx, ry, absW, absH);
+    } else if (tech === 2) {
+      // Tile
+      const tileW = Math.max(8, Number(fillImage?.fillWidth) || imgW);
+      const tileH = Math.max(8, Number(fillImage?.fillHeight) || imgH);
+      for (let ty = ry; ty < ry + absH; ty += tileH) {
+        for (let tx = rx; tx < rx + absW; tx += tileW) {
+          ctx.drawImage(bitmap, tx, ty, tileW, tileH);
+        }
+      }
+    } else if (tech === 0) {
+      // NaturalSize centered
+      const dx = rx + (absW - imgW) / 2;
+      const dy = ry + (absH - imgH) / 2;
+      ctx.drawImage(bitmap, dx, dy, imgW, imgH);
+    } else if (tech === 4) {
+      // ScaleToFit
+      const s = Math.min(absW / imgW, absH / imgH);
+      const dw = imgW * s;
+      const dh = imgH * s;
+      ctx.drawImage(bitmap, rx + (absW - dw) / 2, ry + (absH - dh) / 2, dw, dh);
+    } else {
+      // ScaleToFill (default 3)
+      const s = Math.max(absW / imgW, absH / imgH);
+      const dw = imgW * s;
+      const dh = imgH * s;
+      ctx.drawImage(bitmap, rx + (absW - dw) / 2, ry + (absH - dh) / 2, dw, dh);
+    }
+  }
+
   function buildCanvasFillStyle(ctx, style, rx, ry, absW, absH) {
     const grad = style?.fillGradient;
     if (grad && Array.isArray(grad.stops) && grad.stops.length > 0) {
@@ -353,13 +420,14 @@
         const dy = Math.sin(rad) * r;
         canvasGrad = ctx.createLinearGradient(cx - dx, cy + dy, cx + dx, cy - dy);
       }
+      const gOpacity = Number.isFinite(grad.opacity) ? grad.opacity : 1;
       if (canvasGrad) {
         for (const st of grad.stops) {
-          canvasGrad.addColorStop(st.fraction, st.color);
+          canvasGrad.addColorStop(st.fraction, multiplyColorAlpha(st.color, gOpacity));
         }
         return canvasGrad;
       }
-      return grad.stops[0].color;
+      return multiplyColorAlpha(grad.stops[0].color, gOpacity);
     }
     return style?.fillColor || null;
   }
@@ -465,7 +533,74 @@
       }
     }
 
+    if (pathInfo?.callout) {
+      const natW = Number(pathInfo.naturalWidth) || absW;
+      const natH = Number(pathInfo.naturalHeight) || absH;
+      const sx = natW > 0 ? absW / natW : 1;
+      const sy = natH > 0 ? absH / natH : 1;
+      const c = pathInfo.callout;
+      const r = Math.max(
+        0,
+        Math.min((c.cornerRadius || 12) * Math.min(sx, sy), absW / 3, absH / 3),
+      );
+      const tailTipX = rx + (c.tailPosition?.x ?? natW * 0.3) * sx;
+      const tailTipY = ry + (c.tailPosition?.y ?? natH + 20) * sy;
+      const halfBase = Math.max(6, Math.min(absW * 0.2, ((c.tailSize || 24) * sx) / 2));
+      const baseCenterX = Math.max(rx + r + halfBase, Math.min(rx + absW - r - halfBase, tailTipX));
+      ctx.moveTo(rx + r, ry);
+      ctx.lineTo(rx + absW - r, ry);
+      ctx.quadraticCurveTo(rx + absW, ry, rx + absW, ry + r);
+      ctx.lineTo(rx + absW, ry + absH - r);
+      ctx.quadraticCurveTo(rx + absW, ry + absH, rx + absW - r, ry + absH);
+      ctx.lineTo(baseCenterX + halfBase, ry + absH);
+      ctx.lineTo(tailTipX, tailTipY);
+      ctx.lineTo(baseCenterX - halfBase, ry + absH);
+      ctx.lineTo(rx + r, ry + absH);
+      ctx.quadraticCurveTo(rx, ry + absH, rx, ry + absH - r);
+      ctx.lineTo(rx, ry + r);
+      ctx.quadraticCurveTo(rx, ry, rx + r, ry);
+      ctx.closePath();
+      return;
+    }
+
     if (pathInfo?.pointType !== undefined) {
+      if (pathInfo.pointType === 0 || pathInfo.pointType === 1 || pathInfo.pointType === 10) {
+        const headW = Math.min(absW * 0.45, Math.max(absW * 0.25, absH * 0.55));
+        const shaftInset = absH * 0.25;
+        if (pathInfo.pointType === 1) {
+          // 右向き矢印
+          ctx.moveTo(rx, ry + shaftInset);
+          ctx.lineTo(rx + absW - headW, ry + shaftInset);
+          ctx.lineTo(rx + absW - headW, ry);
+          ctx.lineTo(rx + absW, ry + absH / 2);
+          ctx.lineTo(rx + absW - headW, ry + absH);
+          ctx.lineTo(rx + absW - headW, ry + absH - shaftInset);
+          ctx.lineTo(rx, ry + absH - shaftInset);
+        } else if (pathInfo.pointType === 0) {
+          // 左向き矢印
+          ctx.moveTo(rx, ry + absH / 2);
+          ctx.lineTo(rx + headW, ry);
+          ctx.lineTo(rx + headW, ry + shaftInset);
+          ctx.lineTo(rx + absW, ry + shaftInset);
+          ctx.lineTo(rx + absW, ry + absH - shaftInset);
+          ctx.lineTo(rx + headW, ry + absH - shaftInset);
+          ctx.lineTo(rx + headW, ry + absH);
+        } else {
+          // 双方向矢印 (10)
+          ctx.moveTo(rx, ry + absH / 2);
+          ctx.lineTo(rx + headW, ry);
+          ctx.lineTo(rx + headW, ry + shaftInset);
+          ctx.lineTo(rx + absW - headW, ry + shaftInset);
+          ctx.lineTo(rx + absW - headW, ry);
+          ctx.lineTo(rx + absW, ry + absH / 2);
+          ctx.lineTo(rx + absW - headW, ry + absH);
+          ctx.lineTo(rx + absW - headW, ry + absH - shaftInset);
+          ctx.lineTo(rx + headW, ry + absH - shaftInset);
+          ctx.lineTo(rx + headW, ry + absH);
+        }
+        ctx.closePath();
+        return;
+      }
       if (pathInfo.pointType === 100) {
         // 5-point star
         const cx = rx + absW / 2;
@@ -587,13 +722,26 @@
 
     traceShapePath(ctx, item.pathInfo, rx, ry, absW, absH);
     const fillStyle = buildCanvasFillStyle(ctx, style, rx, ry, absW, absH);
+    const fillBitmap = style.fillImage?._bitmap || null;
+    applyCanvasShadow(ctx, style.shadow);
     if (fillStyle) {
       ctx.fillStyle = fillStyle;
       ctx.fill();
+      clearCanvasShadow(ctx);
+    }
+    if (fillBitmap) {
+      ctx.save();
+      ctx.clip();
+      clearCanvasShadow(ctx);
+      drawBitmapWithTechnique(ctx, fillBitmap, style.fillImage, rx, ry, absW, absH);
+      ctx.restore();
     }
     if (strokeWidth > 0 && strokeColor) {
       ctx.strokeStyle = strokeColor;
       ctx.lineWidth = strokeWidth;
+      if (style.strokeCap) ctx.lineCap = style.strokeCap;
+      if (style.strokeJoin) ctx.lineJoin = style.strokeJoin;
+      if (Number.isFinite(style.miterLimit)) ctx.miterLimit = style.miterLimit;
       if (style.dashPattern?.length) ctx.setLineDash(style.dashPattern);
       ctx.stroke();
     }
@@ -679,6 +827,22 @@
       : Array(rows.length).fill(defaultRowH);
 
     const fontSize = table.fontSize || 24;
+    const mergeHeadMap = new Map();
+    const coveredCells = new Set();
+    for (const m of table.merges || []) {
+      const r0 = Number(m?.row);
+      const c0 = Number(m?.col);
+      const rSpan = Math.max(1, Number(m?.rowSpan) || 1);
+      const cSpan = Math.max(1, Number(m?.colSpan) || 1);
+      if (r0 >= 0 && c0 >= 0 && r0 < rows.length && c0 < colCount) {
+        mergeHeadMap.set(`${r0},${c0}`, { rowSpan: rSpan, colSpan: cSpan });
+        for (let rr = r0; rr < Math.min(rows.length, r0 + rSpan); rr++) {
+          for (let cc = c0; cc < Math.min(colCount, c0 + cSpan); cc++) {
+            if (rr !== r0 || cc !== c0) coveredCells.add(`${rr},${cc}`);
+          }
+        }
+      }
+    }
 
     let curY = table.y;
     for (let r = 0; r < rows.length; r++) {
@@ -686,16 +850,35 @@
       let curX = table.x;
       for (let c = 0; c < colCount; c++) {
         const cw = colWidths[c] || totalW / colCount;
+        const cellKey = `${r},${c}`;
+        if (coveredCells.has(cellKey)) {
+          curX += cw;
+          continue;
+        }
+        const merge = mergeHeadMap.get(cellKey);
+        let drawW = cw;
+        let drawH = rh;
+        if (merge) {
+          drawW = 0;
+          for (let cc = c; cc < Math.min(colCount, c + merge.colSpan); cc++) {
+            drawW += colWidths[cc] || totalW / colCount;
+          }
+          drawH = 0;
+          for (let rr = r; rr < Math.min(rows.length, r + merge.rowSpan); rr++) {
+            drawH += rowHeights[rr] || defaultRowH;
+          }
+        }
+
         const rawCell = rows[r]?.[c];
         const cellObj = typeof rawCell === "object" && rawCell !== null ? rawCell : null;
         const isHeader = r < (table.headerRows || 0) || c < (table.headerColumns || 0);
         const isZebra = !isHeader && r % 2 === 1;
         ctx.fillStyle = cellObj?.fillColor ||
           (isHeader ? "#e2e8f0" : isZebra ? "#e5e7eb" : "#ffffff");
-        ctx.fillRect(curX, curY, cw, rh);
+        ctx.fillRect(curX, curY, drawW, drawH);
         ctx.strokeStyle = table.borderColor || "#334155";
         ctx.lineWidth = 1.5;
-        ctx.strokeRect(curX, curY, cw, rh);
+        ctx.strokeRect(curX, curY, drawW, drawH);
 
         const cellText = String(cellObj ? cellObj.text || "" : rawCell || "")
           .replace(/\uFFFC/g, "")
@@ -706,18 +889,18 @@
             isHeader || cellObj?.bold ? "600 " : ""
           }${cellFs}px ${SANS_FONT_STACK}`;
           const metrics = measureFontMetrics(ctx, cellFont, cellFs);
-          const baselineY = curY + (rh + metrics.ascent - metrics.descent) / 2;
+          const baselineY = curY + (drawH + metrics.ascent - metrics.descent) / 2;
           ctx.fillStyle = cellObj?.color || "#0f172a";
           ctx.font = cellFont;
           const cellAlign = cellObj?.align || "center";
           ctx.textAlign = cellAlign;
           ctx.textBaseline = "alphabetic";
-          const maxCellW = Math.max(8, cw - 16);
+          const maxCellW = Math.max(8, drawW - 16);
           const drawX = cellAlign === "left"
             ? curX + 8
             : cellAlign === "right"
-            ? curX + cw - 8
-            : curX + cw / 2;
+            ? curX + drawW - 8
+            : curX + drawW / 2;
           ctx.fillText(cellText, drawX, baselineY, maxCellW);
           if (textLines) {
             const measuredW = Number(ctx.measureText(cellText).width) || 0;
@@ -725,8 +908,8 @@
             const cellX = cellAlign === "left"
               ? curX + 8
               : cellAlign === "right"
-              ? curX + cw - 8 - drawnW
-              : curX + (cw - drawnW) / 2;
+              ? curX + drawW - 8 - drawnW
+              : curX + (drawW - drawnW) / 2;
             textLines.push({
               x: cellX,
               y: baselineY,
@@ -1241,10 +1424,18 @@
           run.color,
           Boolean(run.backgroundColor) || hasDarkBg,
         );
+        const baseFs = Math.max(10, Number(run.fontSize) || 20);
+        const fs = run.superscript === 1 || run.superscript === 2
+          ? Math.max(8, Math.round(baseFs * 0.65))
+          : baseFs;
+        const runBaselineY = run.superscript === 1
+          ? baselineY - baseFs * 0.35
+          : run.superscript === 2
+          ? baselineY + baseFs * 0.2
+          : baselineY;
         ctx.fillStyle = fillColor;
-        ctx.fillText(run.text, curX, baselineY);
+        ctx.fillText(run.text, curX, runBaselineY);
 
-        const fs = Math.max(10, Number(run.fontSize) || 20);
         if (textLines && run.text.length > 0) {
           pdfRuns.push({
             text: run.text,
@@ -1256,19 +1447,19 @@
         }
 
         if (run.underline) {
-          ctx.strokeStyle = fillColor;
+          ctx.strokeStyle = run.underlineColor || fillColor;
           ctx.lineWidth = Math.max(1, fs * 0.06);
           ctx.beginPath();
-          ctx.moveTo(curX, baselineY + Math.max(2, lineDescent * 0.45));
-          ctx.lineTo(curX + run.width, baselineY + Math.max(2, lineDescent * 0.45));
+          ctx.moveTo(curX, runBaselineY + Math.max(2, lineDescent * 0.45));
+          ctx.lineTo(curX + run.width, runBaselineY + Math.max(2, lineDescent * 0.45));
           ctx.stroke();
         }
         if (run.strikethru) {
-          ctx.strokeStyle = fillColor;
+          ctx.strokeStyle = run.strikethruColor || fillColor;
           ctx.lineWidth = Math.max(1.5, fs * 0.07);
           ctx.beginPath();
-          ctx.moveTo(curX, baselineY - lineAscent * 0.36);
-          ctx.lineTo(curX + run.width, baselineY - lineAscent * 0.36);
+          ctx.moveTo(curX, runBaselineY - lineAscent * 0.36);
+          ctx.lineTo(curX + run.width, runBaselineY - lineAscent * 0.36);
           ctx.stroke();
         }
         curX += run.width;
@@ -1419,6 +1610,30 @@
       ctx.fillStyle = bgStyle || "#ffffff";
       ctx.fillRect(0, 0, sceneW, sceneH);
 
+      if (scene.background?.fillImage?.bytes?.length) {
+        try {
+          const bgBlob = new Blob([scene.background.fillImage.bytes], {
+            type: scene.background.fillImage.mimeType || "image/png",
+          });
+          const bgBitmap = await CanvasRenderer.#decodeImageBitmap(bgBlob);
+          try {
+            drawBitmapWithTechnique(
+              ctx,
+              bgBitmap,
+              scene.background.fillImage,
+              0,
+              0,
+              sceneW,
+              sceneH,
+            );
+          } finally {
+            bgBitmap.close?.();
+          }
+        } catch {
+          // 背景画像デコード失敗時も単色背景を維持して継続
+        }
+      }
+
       const textLines = [];
       const charCache = new Map();
       const items = [...(scene.items || [])].sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0));
@@ -1433,7 +1648,20 @@
           } else if (item.kind === "connection") {
             drawConnectionItem(ctx, item);
           } else if (item.kind === "shape") {
-            drawShapeItem(ctx, item);
+            const fillImg = item.shapeStyle?.fillImage;
+            if (fillImg?.bytes?.length) {
+              const blob = new Blob([fillImg.bytes], { type: fillImg.mimeType || "image/png" });
+              const bmp = await CanvasRenderer.#decodeImageBitmap(blob);
+              fillImg._bitmap = bmp;
+              try {
+                drawShapeItem(ctx, item);
+              } finally {
+                delete fillImg._bitmap;
+                bmp.close?.();
+              }
+            } else {
+              drawShapeItem(ctx, item);
+            }
           } else if (item.kind === "text") {
             drawRichTextItem(ctx, item, sceneW, sceneH, textLines, charCache, scene.background);
           }

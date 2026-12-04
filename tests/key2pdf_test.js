@@ -1262,7 +1262,7 @@ Deno.test("RichKeynoteExtractor: ベジェ/角丸図形・グラデーション�
       messages: [{
         info: { type: 5 },
         data: {
-          master: { identifier: "master1" },
+          templateSlide: { identifier: "master1" },
           drawablesZOrder: [{ identifier: "bezierShape" }, { identifier: "listBox" }],
         },
       }],

@@ -10,7 +10,9 @@ export const SUPPORTED_ARCHIVE_TYPES = new Set([
   6, // KN.SlideArchive (master / template alias)
   7, // KN.PlaceholderArchive
   9, // KN.SlideStyleArchive
+  12, // KN.PlaceholderArchive (alt ID)
   2001, // TSWP.StorageArchive
+  2005, // TSWP.StorageArchive (alt ID)
   2011, // TSWP.ShapeInfoArchive
   2021, // TSWP.CharacterStyleArchive
   2022, // TSWP.ParagraphStyleArchive
@@ -20,6 +22,7 @@ export const SUPPORTED_ARCHIVE_TYPES = new Set([
   3004, // TSD.ShapeArchive
   3005, // TSD.ImageArchive
   3006, // TSD.MaskArchive
+  3007, // TSD.MovieArchive
   3008, // TSD.GroupArchive
   3009, // TSD.ConnectionLineArchive
   3015, // TSD.ShapeStyleArchive
@@ -28,6 +31,9 @@ export const SUPPORTED_ARCHIVE_TYPES = new Set([
   6001, // TST.TableModelArchive
   6002, // TST.Tile
   6005, // TST.TableDataList
+  6006, // TST.HeaderStorageBucket
+  6144, // TST.MergeRegionMapArchive
+  6218, // TST.RichTextPayloadArchive
 ]);
 
 /**
@@ -140,7 +146,6 @@ export const IGNORED_METADATA_TYPES = new Set([
  */
 export const UNSUPPORTED_VISUAL_TYPES = new Set([
   8, // KN.BuildArchive
-  12, // KN.PlaceholderArchive (alt ID)
   14, // TSWP.TextualAttachmentArchive
   15, // KN.NoteArchive
   22, // KN.SlideNumberAttachmentArchive
@@ -155,7 +160,6 @@ export const UNSUPPORTED_VISUAL_TYPES = new Set([
   634, // TSA.CaptionPlacementArchive
   2003, // TSWP.DrawableAttachmentArchive
   2004, // TSWP.TextualAttachmentArchive
-  2005, // TSWP.StorageArchive (alt ID)
   2006, // TSWP.UIGraphicalAttachment
   2007, // TSWP.TextualAttachmentArchive
   2008, // TSWP.FootnoteReferenceAttachmentArchive
@@ -193,7 +197,6 @@ export const UNSUPPORTED_VISUAL_TYPES = new Set([
   2411, // TSWP.FlowInfoContainerArchive
   3002, // TSD.DrawableArchive
   3003, // TSD.ContainerArchive
-  3007, // TSD.MovieArchive
   3016, // TSD.MediaStyleArchive
   3056, // TSD.CommentStorageArchive
   3086, // TSD.PencilAnnotationArchive
@@ -223,7 +226,6 @@ export const UNSUPPORTED_VISUAL_TYPES = new Set([
   5129, // TSCH.StylePasteboardDataArchive
   6003, // TST.TableStyleArchive
   6004, // TST.CellStyleArchive
-  6006, // TST.HeaderStorageBucket
   6007, // TST.WPTableInfoArchive
   6008, // TSTStyleProp.TableStylePresetArchive
   6009, // TSTStyleProp.TableStrokePresetArchive
@@ -232,7 +234,6 @@ export const UNSUPPORTED_VISUAL_TYPES = new Set([
   6031, // TST.CellMapArchive
   6033, // TST.ConcurrentCellMapArchive
   6034, // TST.ConcurrentCellListArchive
-  6144, // TST.MergeRegionMapArchive
   6179, // TST.FormulaEqualsTokenAttachmentArchive
   6181, // TST.TokenAttachmentArchive
   6182, // TST.ExpressionNodeArchive
@@ -256,7 +257,6 @@ export const UNSUPPORTED_VISUAL_TYPES = new Set([
   6201, // TST.TableDataList (alt ID)
   6204, // TST.HiddenStateFormulaOwnerArchive
   6206, // TST.PopUpMenuModel
-  6218, // TST.RichTextPayloadArchive
   6220, // TST.FilterSetArchive
   6235, // TST.IdentifierNodeArchive
   6247, // TST.TableStyleNetworkArchive
