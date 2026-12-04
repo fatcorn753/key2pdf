@@ -124,7 +124,85 @@
   }
 
   /**
-   * ShapeStyleArchive (type 2025) の継承チェーンを解決する
+   * FillArchive (color / gradient / image) を共通解析する
+   * @param {object} fillObj
+   * @returns {{ fillColor: string | null, fillGradient: object | null, fillImage: object | null }}
+   */
+  function parseFillArchive(fillObj) {
+    if (!fillObj || typeof fillObj !== "object") {
+      return { fillColor: null, fillGradient: null, fillImage: null };
+    }
+    if (fillObj.gradient) {
+      return {
+        fillColor: null,
+        fillGradient: parseGradient(fillObj.gradient),
+        fillImage: null,
+      };
+    }
+    if (fillObj.image) {
+      const mediaId = refId(fillObj.image.imagedata) || refId(fillObj.image.databaseImagedata);
+      return {
+        fillColor: null,
+        fillGradient: null,
+        fillImage: mediaId
+          ? {
+            mediaId,
+            technique: Number(fillObj.image.technique ?? 3),
+            fillWidth: Number(fillObj.image.fillsize?.width || 0),
+            fillHeight: Number(fillObj.image.fillsize?.height || 0),
+          }
+          : null,
+      };
+    }
+    if (fillObj.color) {
+      return {
+        fillColor: toRgba(fillObj.color) || null,
+        fillGradient: null,
+        fillImage: null,
+      };
+    }
+    return { fillColor: null, fillGradient: null, fillImage: null };
+  }
+
+  /**
+   * ShadowArchive を正規化する
+   * @param {object | undefined} shadowObj
+   * @returns {object | null}
+   */
+  function parseShadowArchive(shadowObj) {
+    if (!shadowObj || shadowObj.isEnabled === false) return null;
+    if (
+      shadowObj.isEnabled !== true &&
+      !shadowObj.color &&
+      !Number.isFinite(shadowObj.offset) &&
+      !Number.isFinite(shadowObj.radius)
+    ) {
+      return null;
+    }
+    const baseColor = toRgba(shadowObj.color) || "rgba(0, 0, 0, 0.35)";
+    const opacity = Number.isFinite(shadowObj.opacity)
+      ? Math.min(1, Math.max(0, Number(shadowObj.opacity)))
+      : null;
+    let color = baseColor;
+    if (opacity !== null) {
+      const m = baseColor.match(
+        /rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i,
+      );
+      if (m) {
+        const baseA = m[4] !== undefined ? Number(m[4]) : 1;
+        color = `rgba(${m[1]}, ${m[2]}, ${m[3]}, ${Number((baseA * opacity).toFixed(3))})`;
+      }
+    }
+    return {
+      color,
+      angle: Number(shadowObj.angle || 315),
+      offset: Number.isFinite(shadowObj.offset) ? Number(shadowObj.offset) : 4,
+      radius: Number.isFinite(shadowObj.radius) ? Math.max(0, Number(shadowObj.radius)) : 4,
+    };
+  }
+
+  /**
+   * ShapeStyleArchive (type 2025 / 3015) の継承チェーンを解決する
    * @param {Map<string, object>} un
    * @param {string | undefined} styleId
    * @param {Set<string>} [visited]
@@ -135,9 +213,14 @@
       return {
         fillColor: null,
         fillGradient: null,
+        fillImage: null,
         strokeColor: null,
         strokeWidth: 0,
+        strokeCap: null,
+        strokeJoin: null,
+        miterLimit: null,
         dashPattern: null,
+        shadow: null,
         headLineEnd: null,
         tailLineEnd: null,
         verticalAlign: "top",
@@ -165,16 +248,10 @@
       for (const sp of propsList) {
         if (sp.fill && typeof sp.fill === "object") {
           // fill: {} は親の fill を明示的に透過で上書きする意味
-          if (sp.fill.gradient) {
-            resolved.fillGradient = parseGradient(sp.fill.gradient);
-            resolved.fillColor = null;
-          } else if (sp.fill.color) {
-            resolved.fillColor = toRgba(sp.fill.color) || null;
-            resolved.fillGradient = null;
-          } else {
-            resolved.fillColor = null;
-            resolved.fillGradient = null;
-          }
+          const parsedFill = parseFillArchive(sp.fill);
+          resolved.fillColor = parsedFill.fillColor;
+          resolved.fillGradient = parsedFill.fillGradient;
+          resolved.fillImage = parsedFill.fillImage;
         }
         if (sp.stroke && typeof sp.stroke === "object") {
           const patternType = sp.stroke.pattern?.type;
@@ -188,6 +265,17 @@
             if (Number.isFinite(sp.stroke.width)) {
               resolved.strokeWidth = Number(sp.stroke.width);
             }
+            if (Number.isFinite(sp.stroke.cap)) {
+              const caps = ["butt", "round", "square"];
+              resolved.strokeCap = caps[Number(sp.stroke.cap)] || null;
+            }
+            if (Number.isFinite(sp.stroke.join)) {
+              const joins = ["miter", "round", "bevel"];
+              resolved.strokeJoin = joins[Number(sp.stroke.join)] || null;
+            }
+            if (Number.isFinite(sp.stroke.miterLimit) && Number(sp.stroke.miterLimit) > 0) {
+              resolved.miterLimit = Number(sp.stroke.miterLimit);
+            }
             const rawDash = sp.stroke.pattern?.pattern;
             if (
               patternType !== 1 &&
@@ -199,6 +287,9 @@
               resolved.dashPattern = null;
             }
           }
+        }
+        if (sp.shadow && typeof sp.shadow === "object") {
+          resolved.shadow = parseShadowArchive(sp.shadow);
         }
         if (sp.headLineEnd && typeof sp.headLineEnd === "object") {
           resolved.headLineEnd = parseLineEnd(sp.headLineEnd);
@@ -276,15 +367,23 @@
   }
 
   /**
-   * SlideStyleArchive (type 9) の継承チェーンを解決し背景塗り等を取得する
+   * SlideStyleArchive (type 9) の継承チェーンを解決し背景塗り・プレースホルダ可視性を取得する
    * @param {Map<string, object>} un
    * @param {string | undefined} styleId
    * @param {Set<string>} [visited]
-   * @returns {{ fillColor: string | null, fillGradient: object | null }}
+   * @returns {object}
    */
   function resolveSlideStyle(un, styleId, visited = new Set()) {
     if (!styleId || visited.has(styleId)) {
-      return { fillColor: null, fillGradient: null };
+      return {
+        fillColor: null,
+        fillGradient: null,
+        fillImage: null,
+        titlePlaceholderVisibility: true,
+        bodyPlaceholderVisibility: true,
+        objectPlaceholderVisibility: true,
+        slideNumberPlaceholderVisibility: true,
+      };
     }
     visited.add(styleId);
 
@@ -298,16 +397,22 @@
     const resolved = resolveSlideStyle(un, parentId, visited);
     const sp = msg.data?.slideProperties || msg.data?.super?.slideProperties;
     if (sp?.fill && typeof sp.fill === "object") {
-      if (sp.fill.gradient) {
-        resolved.fillGradient = parseGradient(sp.fill.gradient);
-        resolved.fillColor = null;
-      } else if (sp.fill.color) {
-        resolved.fillColor = toRgba(sp.fill.color) || null;
-        resolved.fillGradient = null;
-      } else {
-        resolved.fillColor = null;
-        resolved.fillGradient = null;
-      }
+      const parsedFill = parseFillArchive(sp.fill);
+      resolved.fillColor = parsedFill.fillColor;
+      resolved.fillGradient = parsedFill.fillGradient;
+      resolved.fillImage = parsedFill.fillImage;
+    }
+    if (typeof sp?.titlePlaceholderVisibility === "boolean") {
+      resolved.titlePlaceholderVisibility = sp.titlePlaceholderVisibility;
+    }
+    if (typeof sp?.bodyPlaceholderVisibility === "boolean") {
+      resolved.bodyPlaceholderVisibility = sp.bodyPlaceholderVisibility;
+    }
+    if (typeof sp?.objectPlaceholderVisibility === "boolean") {
+      resolved.objectPlaceholderVisibility = sp.objectPlaceholderVisibility;
+    }
+    if (typeof sp?.slideNumberPlaceholderVisibility === "boolean") {
+      resolved.slideNumberPlaceholderVisibility = sp.slideNumberPlaceholderVisibility;
     }
     return resolved;
   }
@@ -374,6 +479,19 @@
     if (typeof cp.italic === "boolean") next.italic = cp.italic;
     if (Number.isFinite(cp.underline)) next.underline = Number(cp.underline) > 0;
     if (Number.isFinite(cp.strikethru)) next.strikethru = Number(cp.strikethru) > 0;
+    if (cp.underlineColorNull === true) {
+      delete next.underlineColor;
+    } else if (cp.underlineColor) {
+      next.underlineColor = toRgba(cp.underlineColor) || next.underlineColor;
+    }
+    if (cp.strikethruColorNull === true) {
+      delete next.strikethruColor;
+    } else if (cp.strikethruColor) {
+      next.strikethruColor = toRgba(cp.strikethruColor) || next.strikethruColor;
+    }
+    if (Number.isFinite(cp.superscript)) next.superscript = Number(cp.superscript);
+    if (Number.isFinite(cp.capitalization)) next.capitalization = Number(cp.capitalization);
+    if (Number.isFinite(cp.tracking)) next.tracking = Number(cp.tracking);
 
     if (Number.isFinite(pp.alignment)) {
       next.align = normalizeAlignment(Number(pp.alignment));
@@ -522,8 +640,17 @@
     }
   }
 
+  function applyCapitalization(text, capType) {
+    const t = String(text || "");
+    if (capType === 1 || capType === 2) return t.toUpperCase();
+    if (capType === 3) {
+      return t.replace(/\b\p{L}/gu, (ch) => ch.toLocaleUpperCase());
+    }
+    return t;
+  }
+
   /**
-   * TSWP Storage (type 2001) から段落・文字ラン単位の装飾済みテキスト配列を抽出する
+   * TSWP Storage (type 2001 / 2005) から段落・文字ラン単位の装飾済みテキスト配列を抽出する
    * @param {Map<string, object>} un
    * @param {string | undefined} storageId
    * @param {{ slideNumber?: number, isPlaceholder?: boolean, defaultFontSize?: number, defaultBold?: boolean, defaultParaStyleId?: string }} options
@@ -531,8 +658,9 @@
    */
   function extractRichText(un, storageId, options = {}) {
     if (!storageId) return null;
-    const storageMsg = (un.get(storageId)?.messages || []).find((m) => m?.info?.type === 2001)
-      ?.data;
+    const storageMsg = (un.get(storageId)?.messages || []).find((m) =>
+      m?.info?.type === 2001 || m?.info?.type === 2005
+    )?.data;
     if (!storageMsg) return null;
 
     let rawText = Array.isArray(storageMsg.text)
@@ -685,15 +813,19 @@
       if (merged.fontName) lastFontName = merged.fontName;
 
       currentRuns.push({
-        text: cleanSlice,
-        fontSize,
+        text: applyCapitalization(cleanSlice, merged.capitalization),
+        fontSize: merged.capitalization === 2 ? Math.max(10, fontSize * 0.85) : fontSize,
         fontName: merged.fontName,
         color,
         backgroundColor: merged.backgroundColor || null,
         bold,
         italic,
         underline: Boolean(merged.underline),
+        underlineColor: merged.underlineColor || null,
         strikethru: Boolean(merged.strikethru),
+        strikethruColor: merged.strikethruColor || null,
+        superscript: Number(merged.superscript || 0),
+        tracking: Number.isFinite(merged.tracking) ? Number(merged.tracking) : 0,
       });
     }
 
@@ -802,6 +934,42 @@
   }
 
   /**
+   * EditableBezierPathSourceArchive.subpaths を TSP.Path 相当の elements 配列へ変換する
+   * @param {Array<object>} subpaths
+   * @returns {Array<object>}
+   */
+  function convertEditableSubpaths(subpaths) {
+    const elements = [];
+    for (const sp of subpaths || []) {
+      const nodes = sp?.nodes || [];
+      if (nodes.length === 0) continue;
+      const ptOf = (p) => ({ x: Number(p?.x || 0), y: Number(p?.y || 0) });
+      const firstPt = ptOf(nodes[0].nodePoint);
+      elements.push({ type: 1, points: [firstPt] });
+      const segCount = sp.closed ? nodes.length : nodes.length - 1;
+      for (let i = 0; i < segCount; i++) {
+        const cur = nodes[i];
+        const nxt = nodes[(i + 1) % nodes.length];
+        const p0 = ptOf(cur.nodePoint);
+        const p1 = ptOf(nxt.nodePoint);
+        const outCp = cur.outControlPoint ? ptOf(cur.outControlPoint) : p0;
+        const inCp = nxt.inControlPoint ? ptOf(nxt.inControlPoint) : p1;
+        const isStraight = outCp.x === p0.x && outCp.y === p0.y && inCp.x === p1.x &&
+          inCp.y === p1.y;
+        if (isStraight) {
+          elements.push({ type: 2, points: [p1] });
+        } else {
+          elements.push({ type: 4, points: [outCp, inCp, p1] });
+        }
+      }
+      if (sp.closed) {
+        elements.push({ type: 5, points: [] });
+      }
+    }
+    return elements;
+  }
+
+  /**
    * 抽出したベジェ・パラメトリックパス要素を正規化する
    * @param {object} pathsource
    * @param {number} targetW
@@ -811,6 +979,8 @@
     if (!pathsource) return null;
     const bps = pathsource.bezierPathSource;
     const clps = pathsource.connectionLinePathSource?.super;
+    const ebps = pathsource.editableBezierPathSource;
+    const cps = pathsource.calloutPathSource;
     const sps = pathsource.scalarPathSource;
     const pps = pathsource.pointPathSource;
     const src = bps || clps;
@@ -827,6 +997,43 @@
         elements,
         naturalWidth: natW,
         naturalHeight: natH,
+        targetWidth: targetW,
+        targetHeight: targetH,
+        horizontalFlip: Boolean(pathsource.horizontalFlip),
+        verticalFlip: Boolean(pathsource.verticalFlip),
+      };
+    }
+
+    if (ebps?.subpaths?.length) {
+      const elements = convertEditableSubpaths(ebps.subpaths);
+      if (elements.length > 0) {
+        return {
+          isConnection: false,
+          elements,
+          naturalWidth: Number(ebps.naturalSize?.width || targetW),
+          naturalHeight: Number(ebps.naturalSize?.height || targetH),
+          targetWidth: targetW,
+          targetHeight: targetH,
+          horizontalFlip: Boolean(pathsource.horizontalFlip),
+          verticalFlip: Boolean(pathsource.verticalFlip),
+        };
+      }
+    }
+
+    if (cps) {
+      return {
+        isConnection: false,
+        elements: [],
+        callout: {
+          tailPosition: cps.tailPosition
+            ? { x: Number(cps.tailPosition.x || 0), y: Number(cps.tailPosition.y || 0) }
+            : { x: 20, y: (Number(cps.naturalSize?.height) || targetH) + 20 },
+          tailSize: Number(cps.tailSize || 24),
+          cornerRadius: Number(cps.cornerRadius || 12),
+          centerTail: Boolean(cps.centerTail),
+        },
+        naturalWidth: Number(cps.naturalSize?.width || targetW),
+        naturalHeight: Number(cps.naturalSize?.height || targetH),
         targetWidth: targetW,
         targetHeight: targetH,
         horizontalFlip: Boolean(pathsource.horizontalFlip),
@@ -867,6 +1074,188 @@
     }
 
     return null;
+  }
+
+  /**
+   * TST.HeaderStorageBucket (type 6006) から列幅・行高さを解決する
+   * @param {Map<string, object>} un
+   * @param {object | undefined} headerStorageOrRef
+   * @param {number} count
+   * @param {number} defaultSize
+   * @param {number} targetTotal
+   * @returns {number[]}
+   */
+  function extractTableHeaderSizes(un, headerStorageOrRef, count, defaultSize, targetTotal) {
+    const sizes = Array(count).fill(defaultSize);
+    const bucketRefs = [];
+    const directId = refId(headerStorageOrRef);
+    if (directId) {
+      bucketRefs.push(directId);
+    } else if (Array.isArray(headerStorageOrRef?.buckets)) {
+      for (const bRef of headerStorageOrRef.buckets) {
+        const bId = refId(bRef);
+        if (bId) bucketRefs.push(bId);
+      }
+    }
+
+    let hasExplicitSizes = false;
+    for (const bId of bucketRefs) {
+      const bucket = (un.get(bId)?.messages || []).find((m) => m?.info?.type === 6006)?.data;
+      for (const hdr of bucket?.headers || []) {
+        const idx = Number(hdr?.index);
+        const sz = Number(hdr?.size);
+        if (Number.isInteger(idx) && idx >= 0 && idx < count && Number.isFinite(sz) && sz > 0) {
+          sizes[idx] = sz;
+          hasExplicitSizes = true;
+        }
+      }
+    }
+
+    if (targetTotal > 0) {
+      if (!hasExplicitSizes) {
+        return Array(count).fill(targetTotal / count);
+      }
+      const sum = sizes.reduce((acc, v) => acc + v, 0);
+      if (sum > 0 && Math.abs(sum - targetTotal) > 0.5) {
+        const factor = targetTotal / sum;
+        return sizes.map((v) => v * factor);
+      }
+    }
+    return sizes;
+  }
+
+  function decodeCellId(cellIdObj) {
+    if (!cellIdObj) return null;
+    if (cellIdObj.expandedCoord) {
+      return {
+        row: Number(cellIdObj.expandedCoord.row || 0),
+        col: Number(cellIdObj.expandedCoord.column || 0),
+      };
+    }
+    if (Number.isFinite(cellIdObj.packedData)) {
+      const p = Number(cellIdObj.packedData) >>> 0;
+      return {
+        row: p & 0xffff,
+        col: (p >>> 16) & 0xff,
+      };
+    }
+    return null;
+  }
+
+  /**
+   * TST.MergeRegionMapArchive (type 6144) から結合セル範囲一覧を抽出する
+   * @param {Map<string, object>} un
+   * @param {object} modelData
+   * @param {number} rowCount
+   * @param {number} colCount
+   * @returns {Array<{ row: number, col: number, rowSpan: number, colSpan: number }>}
+   */
+  function extractTableMerges(un, modelData, rowCount, colCount) {
+    const mergeId = refId(modelData?.baseDataStore?.mergeRegionMap) || refId(modelData?.mergeOwner);
+    if (!mergeId) return [];
+    const mergeData = (un.get(mergeId)?.messages || []).find((m) => m?.info?.type === 6144)?.data;
+    if (!mergeData?.cellRange?.length) return [];
+
+    const merges = [];
+    for (const cr of mergeData.cellRange) {
+      const origin = decodeCellId(cr?.origin);
+      const sz = cr?.size;
+      if (!origin || !sz) continue;
+      const colSpan = Number.isFinite(sz.numColumns)
+        ? Number(sz.numColumns)
+        : (Number(sz.packedData || 0) >>> 0) & 0xffff;
+      const rowSpan = Number.isFinite(sz.numRows)
+        ? Number(sz.numRows)
+        : (Number(sz.packedData || 0) >>> 16) & 0xffff;
+      if (
+        origin.row >= 0 &&
+        origin.col >= 0 &&
+        origin.row < rowCount &&
+        origin.col < colCount &&
+        rowSpan >= 1 &&
+        colSpan >= 1 &&
+        (rowSpan > 1 || colSpan > 1)
+      ) {
+        merges.push({ row: origin.row, col: origin.col, rowSpan, colSpan });
+      }
+    }
+    return merges;
+  }
+
+  /**
+   * TST.RichTextPayloadArchive (type 6218) 由来のセルリッチテキストを補完する
+   * @param {Map<string, object>} un
+   * @param {object} modelData
+   * @param {Array<Array<string>>} rows
+   */
+  function applyRichTextTableCells(un, modelData, rows) {
+    const rtTableId = refId(modelData?.baseDataStore?.richTextTable);
+    if (!rtTableId) return;
+    const rtList = (un.get(rtTableId)?.messages || []).find((m) =>
+      m?.info?.type === 6005 || m?.info?.type === 6201
+    )?.data;
+    if (!rtList?.entries?.length) return;
+
+    const payloadByKey = new Map();
+    for (const entry of rtList.entries) {
+      const payloadId = refId(entry?.richTextPayload);
+      const payload = payloadId
+        ? (un.get(payloadId)?.messages || []).find((m) => m?.info?.type === 6218)?.data
+        : null;
+      if (!payload) continue;
+      const storageId = refId(payload.storage);
+      const rich = extractRichText(un, storageId, {});
+      if (!rich?.plainText) continue;
+
+      if (payload.cellid) {
+        const coord = decodeCellId(payload.cellid);
+        if (coord && rows[coord.row]?.[coord.col] !== undefined && !rows[coord.row][coord.col]) {
+          rows[coord.row][coord.col] = rich.plainText;
+        }
+      }
+      if (Number.isFinite(entry?.key)) {
+        payloadByKey.set(Number(entry.key), rich.plainText);
+      }
+    }
+
+    if (payloadByKey.size === 0) return;
+    const tileSize = Math.max(1, Number(modelData?.baseDataStore?.tiles?.tileSize || 256));
+    for (const tileRef of modelData?.baseDataStore?.tiles?.tiles || []) {
+      const tileId = refId(tileRef?.tile);
+      const tileData = tileId
+        ? (un.get(tileId)?.messages || []).find((m) => m?.info?.type === 6002)?.data
+        : null;
+      const baseRow = Number(tileRef?.tileid || 0) * tileSize;
+      for (const rInfo of tileData?.rowInfos || []) {
+        const r = baseRow + Number(rInfo?.tileRowIndex || 0);
+        const buf = rInfo?.cellStorageBuffer;
+        const offs = rInfo?.cellOffsets;
+        if (!rows[r] || !buf?.length || !offs?.length) continue;
+        const dv = new DataView(offs.buffer, offs.byteOffset, offs.byteLength);
+        const present = [];
+        for (let c = 0; c < Math.min(rows[r].length, Math.floor(offs.length / 2)); c++) {
+          const off = dv.getUint16(c * 2, true);
+          if (off < 0xffff) present.push({ col: c, off });
+        }
+        for (let i = 0; i < present.length; i++) {
+          const cur = present[i];
+          const end = i + 1 < present.length ? present[i + 1].off : buf.length;
+          if (cur.off + 16 <= end && buf[cur.off] === 5 && buf[cur.off + 1] === 9) {
+            const cDv = new DataView(buf.buffer, buf.byteOffset + cur.off, end - cur.off);
+            const flags = cDv.getUint32(8, true);
+            let pos = 12;
+            if (flags & 1) pos += 16;
+            if (flags & 2) pos += 8;
+            if (flags & 4) pos += 8;
+            if ((flags & 8) && pos + 4 <= end - cur.off) {
+              const key = cDv.getUint32(pos, true);
+              const rtText = payloadByKey.get(key);
+              if (rtText) rows[r][cur.col] = rtText;
+            }
+          }
+        }
+      }
+    }
   }
 
   class RichKeynoteExtractor {
@@ -917,6 +1306,37 @@
       const sceneH = Math.max(240, Number(docMsg?.size?.height) || DEFAULT_SCENE_HEIGHT);
       const dataFiles = Object.keys(zip.files).filter((f) => /(?:^|\/)data\//i.test(f));
 
+      const mediaCache = new Map();
+      const loadMediaById = async (mediaId) => {
+        if (!mediaId) return null;
+        if (mediaCache.has(mediaId)) return mediaCache.get(mediaId);
+        const mediaPath = helpers.findDataFile(dataFiles, mediaId);
+        let loaded = null;
+        if (mediaPath) {
+          const fileObj = zip.file(mediaPath);
+          if (fileObj) {
+            const bytes = await helpers.readZipBytes(fileObj, mediaPath, limits);
+            const mimeType = helpers.detectMime(mediaPath);
+            loaded = { bytes, mimeType };
+          }
+        }
+        mediaCache.set(mediaId, loaded);
+        return loaded;
+      };
+
+      const KNOWN_DRAWABLE_TYPES = new Set([
+        7,
+        12,
+        2011,
+        3004,
+        3005,
+        3007,
+        3008,
+        3009,
+        5021,
+        6000,
+      ]);
+
       const scenes = [];
       for (const [slideIdx, nodeId] of slideNodeIds.entries()) {
         const nodeData = (un.get(nodeId)?.messages || []).find((m) => m?.info?.type === 4)?.data;
@@ -926,7 +1346,7 @@
           : null;
         if (!slideData) continue;
 
-        const masterId = refId(slideData.master);
+        const masterId = refId(slideData.templateSlide) || refId(slideData.master);
         const masterData = masterId
           ? (un.get(masterId)?.messages || []).find((m) =>
             m?.info?.type === 5 || m?.info?.type === 6
@@ -934,6 +1354,10 @@
           : null;
         const slideStyleId = refId(slideData.style) || refId(masterData?.style);
         const background = resolveSlideStyle(un, slideStyleId);
+        if (background.fillImage?.mediaId) {
+          const bgMedia = await loadMediaById(background.fillImage.mediaId);
+          background.fillImage = bgMedia ? { ...background.fillImage, ...bgMedia } : null;
+        }
 
         const items = [];
         const itemBoundsById = new Map();
@@ -947,15 +1371,35 @@
             refId(masterData?.slideNumberPlaceholder),
           ].filter(Boolean),
         );
+        const slideNumPhId = refId(slideData.slideNumberPlaceholder);
+
+        const isPlaceholderHidden = (drawableId, type, data) => {
+          if (type !== 7 && type !== 12) return false;
+          const kind = Number(data?.kind || 0);
+          if (kind === 1 || (slideNumPhId && drawableId === slideNumPhId)) {
+            if (nodeData?.isSlideNumberVisible === false) return true;
+            if (docMsg?.slideNumbersVisible === false) return true;
+            if (background.slideNumberPlaceholderVisibility === false) return true;
+          }
+          if (kind === 2 && background.titlePlaceholderVisibility === false) return true;
+          if (kind === 3 && background.bodyPlaceholderVisibility === false) return true;
+          if (kind === 4 && background.objectPlaceholderVisibility === false) return true;
+          return false;
+        };
 
         const walkDrawable = async (drawableId, parentTransform) => {
           if (!drawableId) return;
           const objEntry = un.get(drawableId);
-          const primary = objEntry?.messages?.[0];
+          const primary = (objEntry?.messages || []).find((m) =>
+            KNOWN_DRAWABLE_TYPES.has(m?.info?.type)
+          ) ||
+            objEntry?.messages?.[0];
           if (!primary) return;
 
           const type = primary.info?.type;
           const data = primary.data || {};
+          if (isPlaceholderHidden(drawableId, type, data)) return;
+
           const geom = getGeometry(data);
           const rawX = Number(geom?.position?.x || 0);
           const rawY = Number(geom?.position?.y || 0);
@@ -965,13 +1409,19 @@
           const pathsource = getPathSource(data);
           const natSize = pathsource?.bezierPathSource?.naturalSize ||
             pathsource?.connectionLinePathSource?.super?.naturalSize ||
+            pathsource?.editableBezierPathSource?.naturalSize ||
+            pathsource?.calloutPathSource?.naturalSize ||
             pathsource?.scalarPathSource?.naturalSize ||
             pathsource?.pointPathSource?.naturalSize;
           const natW = Number(natSize?.width || 0);
           const natH = Number(natSize?.height || 0);
 
-          const isTextBox = Boolean(data.isTextBox) || type === 7;
+          const isTextBox = Boolean(data.isTextBox) || type === 7 || type === 12;
           const shapeStyle = resolveShapeStyle(un, getStyleId(data));
+          if (shapeStyle.fillImage?.mediaId) {
+            const fillMedia = await loadMediaById(shapeStyle.fillImage.mediaId);
+            shapeStyle.fillImage = fillMedia ? { ...shapeStyle.fillImage, ...fillMedia } : null;
+          }
 
           // テキストボックスは geometry.size が (0,0) でも naturalSize に実寸が入っている
           const hasExplicitZeroLine = !isTextBox && geom?.size &&
@@ -1012,32 +1462,27 @@
           };
           itemBoundsById.set(drawableId, itemBounds);
 
-          // 3005: ImageArchive
-          if (type === 3005) {
-            const mediaId = refId(data.data);
-            const mediaPath = helpers.findDataFile(dataFiles, mediaId);
-            let bytes = null;
-            let mimeType = "image/png";
-            if (mediaPath) {
-              const fileObj = zip.file(mediaPath);
-              if (fileObj) {
-                bytes = await helpers.readZipBytes(fileObj, mediaPath, limits);
-                mimeType = helpers.detectMime(mediaPath);
-              }
-            }
+          // 3005: ImageArchive / 3007: MovieArchive (ポスター画像フォールバック)
+          if (type === 3005 || type === 3007) {
+            const mediaId = type === 3007
+              ? (refId(data.posterImageData) || refId(data.databasePosterImageData))
+              : refId(data.data);
+            const media = await loadMediaById(mediaId);
             let maskRect = null;
-            const maskId = refId(data.mask);
-            if (maskId) {
-              const maskMsg = (un.get(maskId)?.messages || []).find((m) => m?.info?.type === 3006)
-                ?.data;
-              const maskGeom = getGeometry(maskMsg);
-              if (maskGeom?.size?.width > 0 && maskGeom?.size?.height > 0) {
-                maskRect = {
-                  x: Number(maskGeom.position?.x || 0),
-                  y: Number(maskGeom.position?.y || 0),
-                  width: Number(maskGeom.size.width),
-                  height: Number(maskGeom.size.height),
-                };
+            if (type === 3005) {
+              const maskId = refId(data.mask);
+              if (maskId) {
+                const maskMsg = (un.get(maskId)?.messages || []).find((m) => m?.info?.type === 3006)
+                  ?.data;
+                const maskGeom = getGeometry(maskMsg);
+                if (maskGeom?.size?.width > 0 && maskGeom?.size?.height > 0) {
+                  maskRect = {
+                    x: Number(maskGeom.position?.x || 0),
+                    y: Number(maskGeom.position?.y || 0),
+                    width: Number(maskGeom.size.width),
+                    height: Number(maskGeom.size.height),
+                  };
+                }
               }
             }
             items.push({
@@ -1051,8 +1496,8 @@
               angle: pos.angleDeg,
               opacity: Number.isFinite(shapeStyle.opacity) ? shapeStyle.opacity : 1,
               maskRect,
-              bytes,
-              mimeType,
+              bytes: media?.bytes || null,
+              mimeType: media?.mimeType || "image/png",
             });
             return;
           }
@@ -1086,23 +1531,34 @@
             const colCount = Math.max(0, Number(modelData?.numberOfColumns || 0));
             if (geom && rowCount > 0 && colCount > 0) {
               const rows = helpers.parseTableRows(un, modelData);
+              applyRichTextTableCells(un, modelData, rows);
+              const columnWidths = extractTableHeaderSizes(
+                un,
+                modelData?.baseDataStore?.columnHeaders,
+                colCount,
+                Number(modelData.defaultColumnWidth || 98),
+                geomW,
+              );
+              const rowHeights = extractTableHeaderSizes(
+                un,
+                modelData?.baseDataStore?.rowHeaders,
+                rowCount,
+                Number(modelData.defaultRowHeight || 22),
+                geomH,
+              );
+              const merges = extractTableMerges(un, modelData, rowCount, colCount);
               items.push({
                 id: drawableId,
                 kind: "table",
                 zIndex: zState.value++,
                 x: pos.x,
                 y: pos.y,
-                width: geomW || undefined,
-                height: geomH || undefined,
+                width: geomW || columnWidths.reduce((s, w) => s + w, 0),
+                height: geomH || rowHeights.reduce((s, h) => s + h, 0),
                 rows,
-                columnWidths: Array.from(
-                  { length: colCount },
-                  () => geomW ? geomW / colCount : Number(modelData.defaultColumnWidth || 98),
-                ),
-                rowHeights: Array.from(
-                  { length: rowCount },
-                  () => geomH ? geomH / rowCount : Number(modelData.defaultRowHeight || 22),
-                ),
+                columnWidths,
+                rowHeights,
+                merges,
                 headerRows: Number(modelData.numberOfHeaderRows || 0),
                 headerColumns: Number(modelData.numberOfHeaderColumns || 0),
                 alternatingRows: true,
@@ -1134,13 +1590,13 @@
             return;
           }
 
-          // 2011 / 3004 / 7: Shape / TextBox / SlideNumber Placeholder
+          // 2011 / 3004 / 7 / 12: Shape / TextBox / Placeholder
           const storageId = getStorageId(data);
           const defaultParaStyleId = shapeStyle?.paragraphStyle;
 
           const richText = extractRichText(un, storageId, {
             slideNumber: slideIdx + 1,
-            isPlaceholder: type === 7,
+            isPlaceholder: type === 7 || type === 12,
             defaultFontSize: data.kind === 2 ? 48 : data.kind === 3 ? 28 : 24,
             defaultBold: data.kind === 2,
             defaultParaStyleId,
@@ -1151,6 +1607,8 @@
 
           const hasVisibleShape = Boolean(shapeStyle.fillColor) ||
             Boolean(shapeStyle.fillGradient) ||
+            Boolean(shapeStyle.fillImage?.bytes) ||
+            Boolean(shapeStyle.shadow) ||
             shapeStyle.strokeWidth > 0 ||
             Boolean(shapeStyle.headLineEnd) ||
             Boolean(shapeStyle.tailLineEnd);
