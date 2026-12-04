@@ -590,7 +590,7 @@ Deno.test("Wire E2E (Index.zip・分割フレーム・Image/Table/Chart 実ヘ�
   }
 });
 
-Deno.test("Wire Schema Reality Check: KN.SlideArchive.templateSlide と RichKeynoteExtractor のスキーマ差分を観測する", async () => {
+Deno.test("Wire Schema Reality Check: KN.SlideArchive.templateSlide からテンプレート背景・要素を正しく解決する", async () => {
   const rt = await loadRealIworkRuntime();
   const originalParser = globalThis.ManabaExtIworkParser;
   globalThis.ManabaExtIworkParser = rt.parser;
@@ -600,7 +600,17 @@ Deno.test("Wire Schema Reality Check: KN.SlideArchive.templateSlide と RichKeyn
       { id: 1, messages: [{ type: 2, data: { slideTree: { slides: [ref(2)] } } }] },
       { id: 2, messages: [{ type: 4, data: { slide: ref(3) } }] },
       { id: 3, messages: [{ type: 5, data: { templateSlide: ref(4), drawablesZOrder: [] } }] },
-      { id: 4, messages: [{ type: 6, data: { style: ref(5), drawablesZOrder: [] } }] },
+      {
+        id: 4,
+        messages: [{
+          type: 6,
+          data: {
+            style: ref(5),
+            titlePlaceholder: ref(6),
+            drawablesZOrder: [ref(6), ref(7)],
+          },
+        }],
+      },
       {
         id: 5,
         messages: [{
@@ -608,16 +618,52 @@ Deno.test("Wire Schema Reality Check: KN.SlideArchive.templateSlide と RichKeyn
           data: { slideProperties: { fill: { color: { r: 0.2, g: 0.4, b: 0.6, a: 1 } } } },
         }],
       },
+      {
+        id: 6,
+        messages: [{
+          type: 7,
+          data: {
+            super: {
+              super: {
+                super: {
+                  geometry: { position: { x: 40, y: 40 }, size: { width: 400, height: 60 } },
+                },
+              },
+              ownedStorage: ref(8),
+            },
+          },
+        }],
+      },
+      { id: 8, messages: [{ type: 2001, data: { text: ["テンプレート見出し（除外）"] } }] },
+      {
+        id: 7,
+        messages: [{
+          type: 3004,
+          data: {
+            super: { geometry: { position: { x: 20, y: 20 }, size: { width: 80, height: 80 } } },
+            style: ref(9),
+          },
+        }],
+      },
+      {
+        id: 9,
+        messages: [{
+          type: 3015,
+          data: { shapeProperties: { fill: { color: { r: 1, g: 0.5, b: 0, a: 1 } } } },
+        }],
+      },
     ]);
     const keyBytes = await buildKeyContainer(rt, { iwaFiles: { "Document.iwa": iwa } });
     const decoded = await rt.parser.__decodeRaw(keyBytes.buffer);
     const slideData = decoded.objects.get("3")?.messages?.[0]?.data;
     assert.equal(String(slideData?.templateSlide?.identifier), "4");
-    assert.equal(slideData?.master, undefined);
 
     const doc = await RichKeynoteExtractor.extractDocument(keyBytes);
     assert.equal(doc.scenes.length, 1);
-    assert.equal(doc.scenes[0].background.fillColor, null);
+    assert.equal(doc.scenes[0].background.fillColor, "rgba(51, 102, 153, 1)");
+    // titlePlaceholder (id:6) は除外され、装飾図形 (id:7) のみテンプレート継承される
+    assert.equal(doc.scenes[0].items.length, 1);
+    assert.equal(doc.scenes[0].items[0].id, "7");
   } finally {
     globalThis.ManabaExtIworkParser = originalParser;
   }
@@ -1262,6 +1308,589 @@ Deno.test("Wire Multi-Page, Scaling, Preview Suffix & Safety Limits: 複数ペ�
       () => rt.parser.__decodeRaw(keyBytes.buffer, { maxUncompressedBytes: 16 }),
       /more uncompressed data than allowed|safety limit/,
     );
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("Spec P0/P1: プレースホルダ可視性・type12/2005・ImageFill・Shadow・Stroke cap/join・Movieポスターを検証する", async () => {
+  const rt = await loadRealIworkRuntime();
+  const originalParser = globalThis.ManabaExtIworkParser;
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const origCreateImageBitmap = globalThis.createImageBitmap;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.ManabaExtIworkParser = rt.parser;
+  globalThis.OffscreenCanvas = SpyCanvas;
+  globalThis.createImageBitmap = () => Promise.resolve({ width: 64, height: 64, close() {} });
+
+  try {
+    const pngBytes = makeMinimalPngBytes();
+    const iwa = buildIwaBytes(rt, [
+      { id: 1, messages: [{ type: 2, data: { slideTree: { slides: [ref(2)] } } }] },
+      {
+        id: 2,
+        messages: [{
+          type: 4,
+          data: { slide: ref(3), isSlideNumberVisible: false },
+        }],
+      },
+      {
+        id: 9,
+        messages: [{
+          type: 9,
+          data: {
+            slideProperties: {
+              fill: { image: { imagedata: { identifier: 901n }, technique: 3 } },
+              titlePlaceholderVisibility: false,
+            },
+          },
+        }],
+      },
+      {
+        id: 3,
+        messages: [{
+          type: 5,
+          data: {
+            style: ref(9),
+            slideNumberPlaceholder: ref(20),
+            drawablesZOrder: [ref(20), ref(21), ref(22), ref(23), ref(24)],
+          },
+        }],
+      },
+      // isSlideNumberVisible: false により除外されるべきスライド番号
+      {
+        id: 20,
+        messages: [{
+          type: 7,
+          data: {
+            kind: 1,
+            super: {
+              super: {
+                super: {
+                  geometry: { position: { x: 1800, y: 1000 }, size: { width: 60, height: 40 } },
+                },
+              },
+              ownedStorage: ref(120),
+            },
+          },
+        }],
+      },
+      { id: 120, messages: [{ type: 2001, data: { text: ["\uFFFC"] } }] },
+      // titlePlaceholderVisibility: false により除外されるべきタイトル
+      {
+        id: 21,
+        messages: [{
+          type: 7,
+          data: {
+            kind: 2,
+            super: {
+              super: {
+                super: {
+                  geometry: { position: { x: 80, y: 80 }, size: { width: 400, height: 60 } },
+                },
+              },
+              ownedStorage: ref(121),
+            },
+          },
+        }],
+      },
+      { id: 121, messages: [{ type: 2001, data: { text: ["非表示タイトル"] } }] },
+      // type 12 (PlaceholderArchive) + type 2005 (StorageArchive) は通常表示される
+      {
+        id: 22,
+        messages: [{
+          type: 12,
+          data: {
+            kind: 3,
+            super: {
+              super: {
+                super: {
+                  geometry: { position: { x: 80, y: 200 }, size: { width: 500, height: 80 } },
+                },
+              },
+              ownedStorage: ref(122),
+            },
+          },
+        }],
+      },
+      { id: 122, messages: [{ type: 2005, data: { text: ["本文Placeholder12"] } }] },
+      // ImageFill + Shadow + Stroke cap/join 付き図形
+      {
+        id: 23,
+        messages: [{
+          type: 3004,
+          data: {
+            super: {
+              geometry: { position: { x: 100, y: 340 }, size: { width: 220, height: 140 } },
+            },
+            style: ref(300),
+          },
+        }],
+      },
+      {
+        id: 300,
+        messages: [{
+          type: 3015,
+          data: {
+            shapeProperties: {
+              fill: { image: { imagedata: { identifier: 902n }, technique: 4 } },
+              stroke: {
+                color: { r: 0.1, g: 0.2, b: 0.3, a: 1 },
+                width: 6,
+                cap: 1,
+                join: 2,
+                miterLimit: 5,
+                pattern: { type: 1 },
+              },
+              shadow: {
+                isEnabled: true,
+                color: { r: 0, g: 0, b: 0, a: 0.5 },
+                angle: 315,
+                offset: 8,
+                radius: 6,
+                opacity: 0.8,
+              },
+            },
+          },
+        }],
+      },
+      // 3007 MovieArchive ポスター画像フォールバック
+      {
+        id: 24,
+        messages: [{
+          type: 3007,
+          data: {
+            super: {
+              geometry: { position: { x: 400, y: 340 }, size: { width: 320, height: 180 } },
+            },
+            posterImageData: { identifier: 903n },
+          },
+        }],
+      },
+    ]);
+
+    const keyBytes = await buildKeyContainer(rt, {
+      iwaFiles: { "Document.iwa": iwa },
+      extraFiles: {
+        "Data/bg-901.png": pngBytes,
+        "Data/fill-902.png": pngBytes,
+        "Data/poster-903.png": pngBytes,
+      },
+    });
+
+    const doc = await RichKeynoteExtractor.extractDocument(keyBytes);
+    assert.equal(doc.scenes.length, 1);
+    assert.ok(doc.scenes[0].background.fillImage?.bytes);
+    const items = doc.scenes[0].items;
+
+    // 非表示タイトルとスライド番号は含まれない
+    assert.equal(items.some((i) => i.plainText === "1" || i.plainText === "非表示タイトル"), false);
+    // type 12 + 2005 が抽出される
+    assert.ok(items.some((i) => i.kind === "text" && i.plainText === "本文Placeholder12"));
+
+    const imgShape = items.find((i) => i.id === "23");
+    assert.ok(imgShape?.shapeStyle?.fillImage?.bytes);
+    assert.equal(imgShape.shapeStyle.strokeCap, "round");
+    assert.equal(imgShape.shapeStyle.strokeJoin, "bevel");
+    assert.equal(imgShape.shapeStyle.miterLimit, 5);
+    assert.ok(imgShape.shapeStyle.shadow);
+
+    const movieImg = items.find((i) => i.id === "24" && i.kind === "image");
+    assert.ok(movieImg?.bytes);
+
+    const pdfRes = await Key2Pdf.renderKeyToPdf(keyBytes);
+    assert.equal(pdfRes.ok, true);
+    verifyPdfStructure(pdfRes.pdfBytes);
+    // 背景画像 + ImageFill 図形 + Movie ポスターで計 3 回 drawImage が呼ばれる
+    assert.equal(ops.filter((o) => o.type === "drawImage").length, 3);
+    assert.ok(ops.some((o) => o.type === "clip"));
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
+    globalThis.createImageBitmap = origCreateImageBitmap;
+  }
+});
+
+Deno.test("Spec P1: CalloutPathSource・EditableBezierPathSource・PointPath矢印(0,1,10)の実バイナリ描画を検証する", async () => {
+  const rt = await loadRealIworkRuntime();
+  const originalParser = globalThis.ManabaExtIworkParser;
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.ManabaExtIworkParser = rt.parser;
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const iwa = buildIwaBytes(rt, [
+      { id: 1, messages: [{ type: 2, data: { slideTree: { slides: [ref(2)] } } }] },
+      { id: 2, messages: [{ type: 4, data: { slide: ref(3) } }] },
+      {
+        id: 3,
+        messages: [{
+          type: 5,
+          data: { drawablesZOrder: [ref(10), ref(11), ref(12), ref(13), ref(14)] },
+        }],
+      },
+      {
+        id: 50,
+        messages: [{
+          type: 3015,
+          data: {
+            shapeProperties: {
+              fill: { color: { r: 0.9, g: 0.95, b: 1, a: 1 } },
+              stroke: { color: { r: 0.1, g: 0.2, b: 0.4, a: 1 }, width: 2, pattern: { type: 1 } },
+            },
+          },
+        }],
+      },
+      {
+        id: 10,
+        messages: [{
+          type: 3004,
+          data: {
+            super: { geometry: { position: { x: 40, y: 40 }, size: { width: 200, height: 100 } } },
+            style: ref(50),
+            pathsource: {
+              calloutPathSource: {
+                naturalSize: { width: 200, height: 100 },
+                tailPosition: { x: 60, y: 130 },
+                tailSize: 28,
+                cornerRadius: 14,
+              },
+            },
+          },
+        }],
+      },
+      {
+        id: 11,
+        messages: [{
+          type: 3004,
+          data: {
+            super: { geometry: { position: { x: 300, y: 40 }, size: { width: 160, height: 120 } } },
+            style: ref(50),
+            pathsource: {
+              editableBezierPathSource: {
+                naturalSize: { width: 100, height: 100 },
+                subpaths: [{
+                  closed: true,
+                  nodes: [
+                    {
+                      nodePoint: { x: 0, y: 0 },
+                      inControlPoint: { x: 0, y: 0 },
+                      outControlPoint: { x: 50, y: 0 },
+                      type: 2,
+                    },
+                    {
+                      nodePoint: { x: 100, y: 50 },
+                      inControlPoint: { x: 100, y: 10 },
+                      outControlPoint: { x: 100, y: 50 },
+                      type: 1,
+                    },
+                    {
+                      nodePoint: { x: 0, y: 100 },
+                      inControlPoint: { x: 0, y: 100 },
+                      outControlPoint: { x: 0, y: 100 },
+                      type: 1,
+                    },
+                  ],
+                }],
+              },
+            },
+          },
+        }],
+      },
+      {
+        id: 12,
+        messages: [{
+          type: 3004,
+          data: {
+            super: { geometry: { position: { x: 40, y: 240 }, size: { width: 140, height: 60 } } },
+            style: ref(50),
+            pathsource: { pointPathSource: { type: 0, naturalSize: { width: 140, height: 60 } } },
+          },
+        }],
+      },
+      {
+        id: 13,
+        messages: [{
+          type: 3004,
+          data: {
+            super: { geometry: { position: { x: 220, y: 240 }, size: { width: 140, height: 60 } } },
+            style: ref(50),
+            pathsource: { pointPathSource: { type: 1, naturalSize: { width: 140, height: 60 } } },
+          },
+        }],
+      },
+      {
+        id: 14,
+        messages: [{
+          type: 3004,
+          data: {
+            super: { geometry: { position: { x: 400, y: 240 }, size: { width: 140, height: 60 } } },
+            style: ref(50),
+            pathsource: { pointPathSource: { type: 10, naturalSize: { width: 140, height: 60 } } },
+          },
+        }],
+      },
+    ]);
+
+    const keyBytes = await buildKeyContainer(rt, { iwaFiles: { "Document.iwa": iwa } });
+    const res = await Key2Pdf.renderKeyToPdf(keyBytes);
+    assert.equal(res.ok, true);
+    verifyPdfStructure(res.pdfBytes);
+    // Callout の角丸 (quadraticCurveTo) と尻尾座標 (100, 170) への lineTo
+    assert.ok(ops.some((o) => o.type === "quadraticCurveTo"));
+    assert.ok(ops.some((o) => o.type === "lineTo" && o.x === 100 && o.y === 170));
+    // EditableBezier の bezierCurveTo
+    assert.ok(ops.some((o) => o.type === "bezierCurveTo"));
+    // 全 5 図形が fill されている
+    assert.equal(ops.filter((o) => o.type === "fill").length, 5);
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("Spec P1/P2: TST可変列幅/行高さ(6006)・結合セル(6144)・RichTextセル(6218)・上付き/下付き・Capitalization・装飾色を検証する", async () => {
+  const rt = await loadRealIworkRuntime();
+  const originalParser = globalThis.ManabaExtIworkParser;
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.ManabaExtIworkParser = rt.parser;
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const row0 = encodeTstTileRowCells([
+      { kind: "richText", richTextId: 10 },
+      null,
+    ]);
+    const row1 = encodeTstTileRowCells([
+      { kind: "string", stringId: 1 },
+      { kind: "number", value: 99 },
+    ]);
+
+    const iwa = buildIwaBytes(rt, [
+      { id: 1, messages: [{ type: 2, data: { slideTree: { slides: [ref(2)] } } }] },
+      { id: 2, messages: [{ type: 4, data: { slide: ref(3) } }] },
+      { id: 3, messages: [{ type: 5, data: { drawablesZOrder: [ref(30), ref(40)] } }] },
+      {
+        id: 30,
+        messages: [{
+          type: 6000,
+          data: {
+            super: { geometry: { position: { x: 60, y: 60 }, size: { width: 400, height: 120 } } },
+            tableModel: ref(31),
+          },
+        }],
+      },
+      {
+        id: 31,
+        messages: [{
+          type: 6001,
+          data: {
+            numberOfRows: 2,
+            numberOfColumns: 2,
+            numberOfHeaderRows: 1,
+            baseDataStore: {
+              columnHeaders: ref(34),
+              rowHeaders: { bucketHashFunction: 0, buckets: [ref(35)] },
+              stringTable: ref(32),
+              richTextTable: ref(36),
+              mergeRegionMap: ref(38),
+              tiles: { tileSize: 256, tiles: [{ tileid: 0, tile: ref(33) }] },
+            },
+          },
+        }],
+      },
+      {
+        id: 32,
+        messages: [{
+          type: 6005,
+          data: { listType: 1, nextListID: 2, entries: [{ key: 1, refcount: 1, string: "セルB" }] },
+        }],
+      },
+      {
+        id: 33,
+        messages: [{
+          type: 6002,
+          data: {
+            rowInfos: [
+              {
+                tileRowIndex: 0,
+                cellCount: 2,
+                storageVersion: 5,
+                cellStorageBuffer: row0.cellStorageBuffer,
+                cellOffsets: row0.cellOffsets,
+              },
+              {
+                tileRowIndex: 1,
+                cellCount: 2,
+                storageVersion: 5,
+                cellStorageBuffer: row1.cellStorageBuffer,
+                cellOffsets: row1.cellOffsets,
+              },
+            ],
+          },
+        }],
+      },
+      {
+        id: 34,
+        messages: [{
+          type: 6006,
+          data: {
+            headers: [
+              { index: 0, size: 120 },
+              { index: 1, size: 280 },
+            ],
+          },
+        }],
+      },
+      {
+        id: 35,
+        messages: [{
+          type: 6006,
+          data: {
+            headers: [
+              { index: 0, size: 40 },
+              { index: 1, size: 80 },
+            ],
+          },
+        }],
+      },
+      {
+        id: 36,
+        messages: [{
+          type: 6005,
+          data: {
+            listType: 1,
+            nextListID: 11,
+            entries: [{ key: 10, refcount: 1, richTextPayload: ref(37) }],
+          },
+        }],
+      },
+      { id: 37, messages: [{ type: 6218, data: { storage: ref(39) } }] },
+      { id: 39, messages: [{ type: 2001, data: { text: ["結合見出し"] } }] },
+      {
+        id: 38,
+        messages: [{
+          type: 6144,
+          data: {
+            cellRange: [{
+              origin: { expandedCoord: { column: 0, row: 0 } },
+              size: { numColumns: 2, numRows: 1 },
+            }],
+          },
+        }],
+      },
+      // TSWP superscript + capitalization + underlineColor / strikethruColor
+      {
+        id: 40,
+        messages: [{
+          type: 2011,
+          data: {
+            super: {
+              super: {
+                geometry: { position: { x: 60, y: 260 }, size: { width: 500, height: 100 } },
+              },
+            },
+            ownedStorage: ref(41),
+            isTextBox: true,
+          },
+        }],
+      },
+      {
+        id: 41,
+        messages: [{
+          type: 2001,
+          data: {
+            text: ["x2 hello world"],
+            tableCharStyle: {
+              entries: [
+                { characterIndex: 0, object: ref(42) },
+                { characterIndex: 1, object: ref(43) },
+                { characterIndex: 2, object: ref(44) },
+              ],
+            },
+          },
+        }],
+      },
+      {
+        id: 42,
+        messages: [{
+          type: 2021,
+          data: { charProperties: { fontSize: 32 } },
+        }],
+      },
+      {
+        id: 43,
+        messages: [{
+          type: 2021,
+          data: {
+            charProperties: {
+              fontSize: 32,
+              superscript: 1,
+              underline: 1,
+              underlineColor: { r: 0, g: 0.8, b: 0, a: 1 },
+            },
+          },
+        }],
+      },
+      {
+        id: 44,
+        messages: [{
+          type: 2021,
+          data: {
+            charProperties: {
+              fontSize: 32,
+              capitalization: 1,
+              strikethru: 1,
+              strikethruColor: { r: 0.9, g: 0.1, b: 0.1, a: 1 },
+            },
+          },
+        }],
+      },
+    ]);
+
+    const keyBytes = await buildKeyContainer(rt, { iwaFiles: { "Document.iwa": iwa } });
+    const doc = await RichKeynoteExtractor.extractDocument(keyBytes);
+    const tbl = doc.scenes[0].items.find((i) => i.kind === "table");
+    assert.ok(tbl);
+    assert.deepEqual(tbl.columnWidths, [120, 280]);
+    assert.deepEqual(tbl.rowHeights, [40, 80]);
+    assert.deepEqual(tbl.merges, [{ row: 0, col: 0, rowSpan: 1, colSpan: 2 }]);
+    assert.deepEqual(tbl.rows, [["結合見出し", ""], ["セルB", "99"]]);
+
+    const txt = doc.scenes[0].items.find((i) => i.id === "text-40");
+    assert.equal(txt.paragraphs[0].runs[1].superscript, 1);
+    assert.equal(txt.paragraphs[0].runs[1].underlineColor, "rgba(0, 204, 0, 1)");
+    assert.equal(txt.paragraphs[0].runs[2].text, " HELLO WORLD");
+    assert.equal(txt.paragraphs[0].runs[2].strikethruColor, "rgba(229, 26, 26, 1)");
+
+    const pdfRes = await Key2Pdf.renderKeyToPdf(keyBytes);
+    assert.equal(pdfRes.ok, true);
+    verifyPdfStructure(pdfRes.pdfBytes);
+    // 結合セル (0,0)-(0,1) が幅 400, 高さ 40 で描かれ、被結合セル (0,1) は重複描画されない
+    assert.ok(
+      ops.some((o) =>
+        o.type === "strokeRect" && o.x === 60 && o.y === 60 && o.w === 400 && o.h === 40
+      ),
+    );
+    assert.ok(
+      ops.some((o) =>
+        o.type === "strokeRect" && o.x === 60 && o.y === 100 && o.w === 120 && o.h === 80
+      ),
+    );
+    assert.ok(
+      ops.some((o) =>
+        o.type === "strokeRect" && o.x === 180 && o.y === 100 && o.w === 280 && o.h === 80
+      ),
+    );
+
+    // 上付き文字 "2" のベースライン Y は基準文字 "x" より上側
+    const xOp = ops.find((o) => o.type === "fillText" && o.text === "x");
+    const supOp = ops.find((o) => o.type === "fillText" && o.text === "2");
+    assert.ok(xOp && supOp);
+    assert.ok(supOp.y < xOp.y);
   } finally {
     globalThis.ManabaExtIworkParser = originalParser;
     globalThis.OffscreenCanvas = originalOffscreen;
