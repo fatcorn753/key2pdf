@@ -378,6 +378,13 @@ export function encodeTstTileRowCells(cells) {
       rec[1] = 6;
       dv.setUint32(8, 2, true);
       dv.setFloat64(12, cell.value ? 1 : 0, true);
+    } else if (cell.kind === "date") {
+      rec = new Uint8Array(20);
+      const dv = new DataView(rec.buffer);
+      rec[0] = 5;
+      rec[1] = 5;
+      dv.setUint32(8, 2, true);
+      dv.setFloat64(12, Number(cell.seconds), true);
     } else if (cell.kind === "richText") {
       rec = new Uint8Array(16);
       const dv = new DataView(rec.buffer);
@@ -662,6 +669,9 @@ export function createSpyCanvasClass() {
         rect(x, y, w, h) {
           ops.push({ type: "rect", x, y, w, h });
         },
+        arc(x, y, r, s, e) {
+          ops.push({ type: "arc", x, y, r, s, e });
+        },
         clip() {
           ops.push({ type: "clip" });
         },
@@ -688,6 +698,20 @@ export function createSpyCanvasClass() {
             y,
             textBaseline: ctx.textBaseline,
             fillStyle: ctx.fillStyle,
+            font: ctx.font,
+            shadowColor: ctx.shadowColor,
+            shadowBlur: ctx.shadowBlur,
+          });
+        },
+        strokeText(text, x, y) {
+          ops.push({
+            type: "strokeText",
+            text,
+            x,
+            y,
+            textBaseline: ctx.textBaseline,
+            strokeStyle: ctx.strokeStyle,
+            lineWidth: ctx.lineWidth,
             font: ctx.font,
           });
         },

@@ -362,6 +362,16 @@
         bottom: Number(cp.padding.bottom || 0),
         left: Number(cp.padding.left || 0),
       };
+    } else if (cp.margins && !next.padding) {
+      next.padding = {
+        top: Number(cp.margins.top || 0),
+        right: Number(cp.margins.right || 0),
+        bottom: Number(cp.margins.bottom || 0),
+        left: Number(cp.margins.left || 0),
+      };
+    }
+    if (typeof cp.shrinkToFit === "boolean") {
+      next.shrinkToFit = cp.shrinkToFit;
     }
     return next;
   }
@@ -492,6 +502,35 @@
     if (Number.isFinite(cp.superscript)) next.superscript = Number(cp.superscript);
     if (Number.isFinite(cp.capitalization)) next.capitalization = Number(cp.capitalization);
     if (Number.isFinite(cp.tracking)) next.tracking = Number(cp.tracking);
+    if (cp.tsdStrokeNull === true) {
+      delete next.textStroke;
+    } else if (cp.tsdStroke && cp.tsdStroke.pattern?.type !== 2) {
+      const sc = toRgba(cp.tsdStroke.color);
+      const sw = Number(cp.tsdStroke.width || 0);
+      if (sc && sw > 0) next.textStroke = { color: sc, width: sw };
+    } else if (Number.isFinite(cp.outline) && Number(cp.outline) > 0) {
+      const oc = toRgba(cp.outlineColor) || next.color || "#000000";
+      next.textStroke = { color: oc, width: Number(cp.outline) };
+    }
+    if (cp.shadowNull === true) {
+      delete next.textShadow;
+    } else if (cp.shadow) {
+      const sh = parseShadowArchive(cp.shadow);
+      if (sh) next.textShadow = sh;
+    }
+
+    if (pp.fillNull === true) {
+      delete next.paraFillColor;
+    } else if (pp.fill) {
+      const direct = toRgba(pp.fill);
+      const pf = direct ? { fillColor: direct } : parseFillArchive(pp.fill);
+      if (pf.fillColor) next.paraFillColor = pf.fillColor;
+    }
+    if (pp.listStyleNull === true) {
+      delete next.listStyleId;
+    } else if (pp.listStyle) {
+      next.listStyleId = refId(pp.listStyle);
+    }
 
     if (Number.isFinite(pp.alignment)) {
       next.align = normalizeAlignment(Number(pp.alignment));
@@ -534,11 +573,20 @@
    * @param {Map<string, object>} un
    * @param {string | undefined} styleId
    * @param {Set<string>} [visited]
-   * @returns {{ labelTypes: number[], strings: string[], numberTypes: number[], indents: number[], textIndents: number[] }}
+   * @returns {object}
    */
   function resolveListStyle(un, styleId, visited = new Set()) {
     if (!styleId || visited.has(styleId)) {
-      return { labelTypes: [], strings: [], numberTypes: [], indents: [], textIndents: [] };
+      return {
+        labelTypes: [],
+        strings: [],
+        numberTypes: [],
+        indents: [],
+        textIndents: [],
+        tieredNumbers: [],
+        fontColor: null,
+        fontName: null,
+      };
     }
     visited.add(styleId);
 
@@ -558,12 +606,23 @@
       }
       return out;
     };
+    let fontColor = parent.fontColor;
+    if (d.fontColorNull === true) fontColor = null;
+    else if (d.fontColor) fontColor = toRgba(d.fontColor) || fontColor;
+
+    let fontName = parent.fontName;
+    if (d.fontNameNull === true) fontName = null;
+    else if (d.fontName) fontName = String(d.fontName);
+
     return {
       labelTypes: mergeArr(parent.labelTypes, d.labelTypes),
       strings: mergeArr(parent.strings, d.strings),
       numberTypes: mergeArr(parent.numberTypes, d.numberTypes),
       indents: mergeArr(parent.indents, d.indents),
       textIndents: mergeArr(parent.textIndents, d.textIndents),
+      tieredNumbers: mergeArr(parent.tieredNumbers, d.tieredNumbers),
+      fontColor,
+      fontName,
     };
   }
 
@@ -649,6 +708,42 @@
     return t;
   }
 
+  const APPLE_EPOCH_MS = Date.UTC(2001, 0, 1);
+
+  function formatAppleSecondsDate(seconds) {
+    if (!Number.isFinite(seconds)) return "";
+    const d = new Date(APPLE_EPOCH_MS + Number(seconds) * 1000);
+    if (Number.isNaN(d.getTime())) return "";
+    const yyyy = d.getUTCFullYear();
+    const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
+    const dd = String(d.getUTCDate()).padStart(2, "0");
+    return `${yyyy}-${mm}-${dd}`;
+  }
+
+  function resolveAttachmentOrFieldText(un, objId, slideNumber) {
+    if (!objId) return "";
+    const msgs = un.get(objId)?.messages || [];
+    for (const m of msgs) {
+      const t = m?.info?.type;
+      const d = m?.data;
+      if (!d) continue;
+      if (t === 22) return slideNumber ? String(slideNumber) : "";
+      if (t === 2043) return String(d.stringValue || d.super?.stringEquivalent || "");
+      if (t === 2008) return String(d.customMarkString || d.super?.stringEquivalent || "*");
+      if (t === 14 || t === 2004 || t === 2007 || t === 2009) {
+        return String(d.stringEquivalent || "");
+      }
+      if (t === 2034) {
+        if (Number.isFinite(d.date?.seconds)) return formatAppleSecondsDate(d.date.seconds);
+        return String(d.format || "");
+      }
+      if (t === 2031 || t === 2032 || t === 2033) {
+        return String(d.urlRef || "");
+      }
+    }
+    return "";
+  }
+
   /**
    * TSWP Storage (type 2001 / 2005) から段落・文字ラン単位の装飾済みテキスト配列を抽出する
    * @param {Map<string, object>} un
@@ -668,13 +763,25 @@
       : String(storageMsg.text || "");
     if (!rawText) return null;
 
+    const attachmentEntries = normalizeStyleEntries(storageMsg.tableAttachment?.entries);
+    const smartfieldEntries = normalizeStyleEntries(storageMsg.tableSmartfield?.entries);
+    const highlightEntries = normalizeStyleEntries(storageMsg.tableHighlight?.entries);
+
+    const inlineMap = new Map();
+    for (const e of [...attachmentEntries, ...smartfieldEntries]) {
+      if (!e.id) continue;
+      const resolved = resolveAttachmentOrFieldText(un, e.id, options.slideNumber);
+      if (resolved) inlineMap.set(e.index, resolved);
+    }
+
     // Keynote スライド番号プレースホルダ (\uFFFC) を実際のページ番号に置換
-    // 本文中に \uFFFC が混在する場合はスタイル境界インデックスをずらさないようスライス後に除去する
+    // 本文中に \uFFFC が混在する場合はスタイル境界インデックスをずらさないようスライス後に除去/置換する
     const isSlideNumOnly = rawText === "\uFFFC" && Boolean(options.slideNumber);
     if (isSlideNumOnly) {
       rawText = String(options.slideNumber);
     }
-    if (!rawText.replace(/\uFFFC/g, "").trim()) return null;
+    const previewResolved = rawText.replace(/\uFFFC/g, (_ch, idx) => inlineMap.get(idx) || "");
+    if (!previewResolved.trim()) return null;
 
     const paraEntries = normalizeStyleEntries(storageMsg.tableParaStyle?.entries);
     const charEntries = normalizeStyleEntries(storageMsg.tableCharStyle?.entries);
@@ -701,14 +808,11 @@
     };
 
     const splitPoints = new Set([0, rawText.length]);
-    for (const e of paraEntries) {
-      if (e.index > 0 && e.index < rawText.length) splitPoints.add(e.index);
-    }
-    for (const e of charEntries) {
+    for (const e of [...paraEntries, ...charEntries, ...highlightEntries]) {
       if (e.index > 0 && e.index < rawText.length) splitPoints.add(e.index);
     }
     for (let i = 0; i < rawText.length; i++) {
-      if (rawText[i] === "\n") {
+      if (rawText[i] === "\n" || (!isSlideNumOnly && rawText[i] === "\uFFFC")) {
         splitPoints.add(i);
         if (i + 1 <= rawText.length) splitPoints.add(i + 1);
       }
@@ -727,10 +831,13 @@
     let paraStartCharIndex = 0;
 
     const buildParagraph = (pStyle, runs, charStyleAtBreak = {}, paraIndex = 0) => {
-      const listId = findParaStyleIdAt(listEntries, paraIndex);
+      const listId = findParaStyleIdAt(listEntries, paraIndex) || pStyle.listStyleId ||
+        baseStyle.listStyleId;
       const listLevel = findParaLevelAt(paraIndex);
       let listMarker = "";
       let listIndent = 0;
+      let listMarkerColor = null;
+      let listMarkerFontName = null;
       if (listId) {
         const ls = resolveListStyle(un, listId);
         const lType = Number(ls.labelTypes?.[listLevel] ?? 0);
@@ -745,7 +852,16 @@
           for (const k of [...listCounters.keys()]) {
             if (k > listLevel) listCounters.delete(k);
           }
-          listMarker = `${formatListNumber(ls.numberTypes?.[listLevel] ?? 0, nextCount)} `;
+          if (ls.tieredNumbers?.[listLevel]) {
+            const segs = [];
+            for (let lv = 0; lv <= listLevel; lv++) {
+              const cnt = listCounters.get(lv) || 1;
+              segs.push(formatListNumber(ls.numberTypes?.[lv] ?? 0, cnt).replace(/[.)]+$/, ""));
+            }
+            listMarker = `${segs.join(".")}. `;
+          } else {
+            listMarker = `${formatListNumber(ls.numberTypes?.[listLevel] ?? 0, nextCount)} `;
+          }
         } else if (lType === 1) {
           listMarker = "• ";
         }
@@ -753,6 +869,8 @@
           const textInd = Number(ls.textIndents?.[listLevel] || 0);
           const ind = Number(ls.indents?.[listLevel] || 0);
           listIndent = Math.max(textInd, ind);
+          listMarkerColor = ls.fontColor || null;
+          listMarkerFontName = ls.fontName || null;
         }
       }
 
@@ -765,7 +883,10 @@
         leftIndent: Math.max(Number(pStyle.leftIndent || 0), listIndent),
         firstLineIndent: Number(pStyle.firstLineIndent || 0),
         rightIndent: Number(pStyle.rightIndent || 0),
+        paraFillColor: pStyle.paraFillColor || null,
         listMarker,
+        listMarkerColor,
+        listMarkerFontName,
         fontSize: charStyleAtBreak.fontSize || pStyle.fontSize || lastFontSize ||
           baseStyle.fontSize || options.defaultFontSize || 24,
         fontName: charStyleAtBreak.fontName || pStyle.fontName || lastFontName ||
@@ -792,11 +913,16 @@
         continue;
       }
 
-      const cleanSlice = isSlideNumOnly ? slice : slice.replace(/\uFFFC/g, "");
+      const cleanSlice = isSlideNumOnly
+        ? slice
+        : slice === "\uFFFC"
+        ? (inlineMap.get(start) || "")
+        : slice.replace(/\uFFFC/g, "");
       if (!cleanSlice) continue;
 
       const pId = findParaStyleIdAt(paraEntries, start) || baseParaId;
       const cId = findStyleIdAt(charEntries, start);
+      const hlId = findStyleIdAt(highlightEntries, start);
       const pResolved = resolveCharParaStyle(un, pId);
       const cResolved = cId ? resolveCharParaStyle(un, cId) : {};
       currentParaStyle = pResolved;
@@ -809,6 +935,7 @@
       const bold = Boolean(merged.bold ?? options.defaultBold);
       const italic = Boolean(merged.italic);
       const color = merged.color || "#000000";
+      const bg = merged.backgroundColor || (hlId ? "rgba(255, 243, 161, 0.75)" : null);
       lastFontSize = fontSize;
       if (merged.fontName) lastFontName = merged.fontName;
 
@@ -817,7 +944,7 @@
         fontSize: merged.capitalization === 2 ? Math.max(10, fontSize * 0.85) : fontSize,
         fontName: merged.fontName,
         color,
-        backgroundColor: merged.backgroundColor || null,
+        backgroundColor: bg,
         bold,
         italic,
         underline: Boolean(merged.underline),
@@ -826,6 +953,8 @@
         strikethruColor: merged.strikethruColor || null,
         superscript: Number(merged.superscript || 0),
         tracking: Number.isFinite(merged.tracking) ? Number(merged.tracking) : 0,
+        textStroke: merged.textStroke || null,
+        textShadow: merged.textShadow || null,
       });
     }
 
@@ -846,7 +975,7 @@
     }
 
     return {
-      plainText: isSlideNumOnly ? rawText : rawText.replace(/\uFFFC/g, ""),
+      plainText: previewResolved,
       paragraphs,
       align: baseStyle.align || "left",
       lineHeight: baseStyle.lineHeight || 1.0,
@@ -1077,16 +1206,19 @@
   }
 
   /**
-   * TST.HeaderStorageBucket (type 6006) から列幅・行高さを解決する
+   * TST.HeaderStorageBucket (type 6006) から列幅/行高さ・非表示インデックス・ヘッダ個別スタイルを解決する
    * @param {Map<string, object>} un
    * @param {object | undefined} headerStorageOrRef
    * @param {number} count
    * @param {number} defaultSize
    * @param {number} targetTotal
-   * @returns {number[]}
+   * @returns {{ sizes: number[], hiddenIndices: Set<number>, cellStyleIds: Array<string | undefined>, textStyleIds: Array<string | undefined> }}
    */
-  function extractTableHeaderSizes(un, headerStorageOrRef, count, defaultSize, targetTotal) {
-    const sizes = Array(count).fill(defaultSize);
+  function extractTableHeaderMeta(un, headerStorageOrRef, count, defaultSize, targetTotal) {
+    const rawSizes = Array(count).fill(defaultSize);
+    const hiddenIndices = new Set();
+    const cellStyleIds = Array(count).fill(undefined);
+    const textStyleIds = Array(count).fill(undefined);
     const bucketRefs = [];
     const directId = refId(headerStorageOrRef);
     if (directId) {
@@ -1103,25 +1235,127 @@
       const bucket = (un.get(bId)?.messages || []).find((m) => m?.info?.type === 6006)?.data;
       for (const hdr of bucket?.headers || []) {
         const idx = Number(hdr?.index);
+        if (!Number.isInteger(idx) || idx < 0 || idx >= count) continue;
         const sz = Number(hdr?.size);
-        if (Number.isInteger(idx) && idx >= 0 && idx < count && Number.isFinite(sz) && sz > 0) {
-          sizes[idx] = sz;
+        if (Number.isFinite(sz) && sz > 0) {
+          rawSizes[idx] = sz;
           hasExplicitSizes = true;
         }
+        if (Number(hdr?.hidingState || 0) > 0) {
+          hiddenIndices.add(idx);
+        }
+        const csId = refId(hdr?.cellStyle);
+        if (csId) cellStyleIds[idx] = csId;
+        const tsId = refId(hdr?.textStyle);
+        if (tsId) textStyleIds[idx] = tsId;
       }
     }
 
-    if (targetTotal > 0) {
+    const visibleSizes = [];
+    for (let i = 0; i < count; i++) {
+      if (!hiddenIndices.has(i)) visibleSizes.push(rawSizes[i]);
+    }
+    const visCount = visibleSizes.length;
+    let sizes = visibleSizes;
+    if (targetTotal > 0 && visCount > 0) {
       if (!hasExplicitSizes) {
-        return Array(count).fill(targetTotal / count);
-      }
-      const sum = sizes.reduce((acc, v) => acc + v, 0);
-      if (sum > 0 && Math.abs(sum - targetTotal) > 0.5) {
-        const factor = targetTotal / sum;
-        return sizes.map((v) => v * factor);
+        sizes = Array(visCount).fill(targetTotal / visCount);
+      } else {
+        const sum = visibleSizes.reduce((acc, v) => acc + v, 0);
+        if (sum > 0 && Math.abs(sum - targetTotal) > 0.5) {
+          const factor = targetTotal / sum;
+          sizes = visibleSizes.map((v) => v * factor);
+        }
       }
     }
-    return sizes;
+    return { sizes, hiddenIndices, cellStyleIds, textStyleIds };
+  }
+
+  /**
+   * TST.CellStyleArchive (type 6004) の継承チェーンを解決する
+   * @param {Map<string, object>} un
+   * @param {string | undefined} styleId
+   * @param {Set<string>} [visited]
+   * @returns {object}
+   */
+  function resolveCellStyle(un, styleId, visited = new Set()) {
+    if (!styleId || visited.has(styleId)) return {};
+    visited.add(styleId);
+    const entry = un.get(styleId);
+    const msg = (entry?.messages || []).find((m) => m?.info?.type === 6004);
+    if (!msg) return {};
+    const next = resolveCellStyle(un, getParentStyleId(msg.data), visited);
+    const cp = msg.data?.cellProperties;
+    if (!cp) return next;
+    if (cp.cellFill && typeof cp.cellFill === "object") {
+      const parsed = parseFillArchive(cp.cellFill);
+      next.fillColor = parsed.fillColor;
+    }
+    if (Number.isFinite(cp.verticalAlignment)) {
+      next.verticalAlign = cp.verticalAlignment === 1
+        ? "middle"
+        : cp.verticalAlignment === 2
+        ? "bottom"
+        : "top";
+    }
+    const strokeBorder = cp.topStroke || cp.bottomStroke || cp.leftStroke || cp.rightStroke;
+    if (strokeBorder?.color) {
+      next.borderColor = toRgba(strokeBorder.color) || next.borderColor;
+    }
+    return next;
+  }
+
+  function decodeVarintFrom(bytes, state) {
+    let val = 0;
+    let shift = 0;
+    while (state.offset < bytes.length && shift < 35) {
+      const b = bytes[state.offset++];
+      val += (b & 0x7f) * (2 ** shift);
+      if (!(b & 0x80)) return val;
+      shift += 7;
+    }
+    return val;
+  }
+
+  /**
+   * TSCH.ChartDrawableArchive (5021) の unknown field #10000 から詳細 ChartType を読み取る
+   * @param {object} chartDrawableData
+   * @returns {string | null}
+   */
+  function detectDetailedChartType(chartDrawableData) {
+    const unknownSym = Object.getOwnPropertySymbols(chartDrawableData || {}).find((s) =>
+      String(s).includes("protobuf-ts/unknown")
+    );
+    const unknownFields = unknownSym ? chartDrawableData[unknownSym] : null;
+    const f10000 = Array.isArray(unknownFields)
+      ? unknownFields.find((f) => f?.no === 10000 && f?.wireType === 2)
+      : null;
+    if (!(f10000?.data instanceof Uint8Array)) return null;
+    const st = { offset: 0 };
+    const len = decodeVarintFrom(f10000.data, st);
+    const payload = f10000.data.subarray(st.offset, st.offset + len);
+    const ps = { offset: 0 };
+    while (ps.offset < payload.length) {
+      const tag = decodeVarintFrom(payload, ps);
+      const fn = tag >>> 3;
+      const wt = tag & 7;
+      if (fn === 1 && wt === 0) {
+        const ct = decodeVarintFrom(payload, ps);
+        if (ct === 5 || ct === 16) return "pie";
+        if (ct === 25 || ct === 26) return "donut";
+        if (ct === 4 || ct === 8 || ct === 15 || ct === 19) return "area";
+        if (ct === 6 || ct === 7 || ct === 17 || ct === 18) return "stackedBar";
+        if (ct === 1 || ct === 2 || ct === 12 || ct === 13 || ct === 20 || ct === 21) return "bar";
+        if (ct === 3 || ct === 14) return "line";
+        return null;
+      }
+      if (wt === 0) decodeVarintFrom(payload, ps);
+      else if (wt === 1) ps.offset += 8;
+      else if (wt === 2) ps.offset += decodeVarintFrom(payload, ps);
+      else if (wt === 5) ps.offset += 4;
+      else break;
+    }
+    return null;
   }
 
   function decodeCellId(cellIdObj) {
@@ -1183,42 +1417,38 @@
   }
 
   /**
-   * TST.RichTextPayloadArchive (type 6218) 由来のセルリッチテキストを補完する
+   * TST.RichTextPayloadArchive (6218) および日付セル (l === 5) を補完する
    * @param {Map<string, object>} un
    * @param {object} modelData
    * @param {Array<Array<string>>} rows
    */
-  function applyRichTextTableCells(un, modelData, rows) {
+  function applyDateAndRichTextTableCells(un, modelData, rows) {
     const rtTableId = refId(modelData?.baseDataStore?.richTextTable);
-    if (!rtTableId) return;
-    const rtList = (un.get(rtTableId)?.messages || []).find((m) =>
-      m?.info?.type === 6005 || m?.info?.type === 6201
-    )?.data;
-    if (!rtList?.entries?.length) return;
-
     const payloadByKey = new Map();
-    for (const entry of rtList.entries) {
-      const payloadId = refId(entry?.richTextPayload);
-      const payload = payloadId
-        ? (un.get(payloadId)?.messages || []).find((m) => m?.info?.type === 6218)?.data
-        : null;
-      if (!payload) continue;
-      const storageId = refId(payload.storage);
-      const rich = extractRichText(un, storageId, {});
-      if (!rich?.plainText) continue;
-
-      if (payload.cellid) {
-        const coord = decodeCellId(payload.cellid);
-        if (coord && rows[coord.row]?.[coord.col] !== undefined && !rows[coord.row][coord.col]) {
-          rows[coord.row][coord.col] = rich.plainText;
+    if (rtTableId) {
+      const rtList = (un.get(rtTableId)?.messages || []).find((m) =>
+        m?.info?.type === 6005 || m?.info?.type === 6201
+      )?.data;
+      for (const entry of rtList?.entries || []) {
+        const payloadId = refId(entry?.richTextPayload);
+        const payload = payloadId
+          ? (un.get(payloadId)?.messages || []).find((m) => m?.info?.type === 6218)?.data
+          : null;
+        if (!payload) continue;
+        const rich = extractRichText(un, refId(payload.storage), {});
+        if (!rich?.plainText) continue;
+        if (payload.cellid) {
+          const coord = decodeCellId(payload.cellid);
+          if (coord && rows[coord.row]?.[coord.col] !== undefined && !rows[coord.row][coord.col]) {
+            rows[coord.row][coord.col] = rich.plainText;
+          }
         }
-      }
-      if (Number.isFinite(entry?.key)) {
-        payloadByKey.set(Number(entry.key), rich.plainText);
+        if (Number.isFinite(entry?.key)) {
+          payloadByKey.set(Number(entry.key), rich.plainText);
+        }
       }
     }
 
-    if (payloadByKey.size === 0) return;
     const tileSize = Math.max(1, Number(modelData?.baseDataStore?.tiles?.tileSize || 256));
     for (const tileRef of modelData?.baseDataStore?.tiles?.tiles || []) {
       const tileId = refId(tileRef?.tile);
@@ -1240,18 +1470,23 @@
         for (let i = 0; i < present.length; i++) {
           const cur = present[i];
           const end = i + 1 < present.length ? present[i + 1].off : buf.length;
-          if (cur.off + 16 <= end && buf[cur.off] === 5 && buf[cur.off + 1] === 9) {
-            const cDv = new DataView(buf.buffer, buf.byteOffset + cur.off, end - cur.off);
-            const flags = cDv.getUint32(8, true);
-            let pos = 12;
-            if (flags & 1) pos += 16;
-            if (flags & 2) pos += 8;
-            if (flags & 4) pos += 8;
-            if ((flags & 8) && pos + 4 <= end - cur.off) {
-              const key = cDv.getUint32(pos, true);
-              const rtText = payloadByKey.get(key);
-              if (rtText) rows[r][cur.col] = rtText;
-            }
+          if (cur.off + 16 > end || buf[cur.off] !== 5) continue;
+          const cellType = buf[cur.off + 1];
+          if (cellType !== 5 && cellType !== 9) continue;
+          const cDv = new DataView(buf.buffer, buf.byteOffset + cur.off, end - cur.off);
+          const flags = cDv.getUint32(8, true);
+          let pos = 12;
+          if (flags & 1) pos += 16;
+          if (cellType === 5 && (flags & 2) && pos + 8 <= end - cur.off) {
+            const formatted = formatAppleSecondsDate(cDv.getFloat64(pos, true));
+            if (formatted && !rows[r][cur.col]) rows[r][cur.col] = formatted;
+            continue;
+          }
+          if (flags & 2) pos += 8;
+          if (flags & 4) pos += 8;
+          if (cellType === 9 && (flags & 8) && pos + 4 <= end - cur.off) {
+            const rtText = payloadByKey.get(cDv.getUint32(pos, true));
+            if (rtText) rows[r][cur.col] = rtText;
           }
         }
       }
@@ -1469,6 +1704,7 @@
               : refId(data.data);
             const media = await loadMediaById(mediaId);
             let maskRect = null;
+            let maskPath = null;
             if (type === 3005) {
               const maskId = refId(data.mask);
               if (maskId) {
@@ -1483,6 +1719,12 @@
                     height: Number(maskGeom.size.height),
                   };
                 }
+                const mp = maskMsg?.pathsource || getPathSource(maskMsg);
+                if (mp) {
+                  const mw = maskRect?.width || resolvedW;
+                  const mh = maskRect?.height || resolvedH;
+                  maskPath = extractPathElements(mp, mw, mh);
+                }
               }
             }
             items.push({
@@ -1496,6 +1738,7 @@
               angle: pos.angleDeg,
               opacity: Number.isFinite(shapeStyle.opacity) ? shapeStyle.opacity : 1,
               maskRect,
+              maskPath,
               bytes: media?.bytes || null,
               mimeType: media?.mimeType || "image/png",
             });
@@ -1506,6 +1749,7 @@
           if (type === 5021) {
             const chart = helpers.parseChart(data);
             if (chart) {
+              const detailedType = detectDetailedChartType(data);
               items.push({
                 id: drawableId,
                 kind: "chart",
@@ -1515,7 +1759,7 @@
                 width: resolvedW,
                 height: resolvedH,
                 angle: pos.angleDeg,
-                chart,
+                chart: detailedType ? { ...chart, type: detailedType } : chart,
               });
             }
             return;
@@ -1530,37 +1774,130 @@
             const rowCount = Math.max(0, Number(modelData?.numberOfRows || 0));
             const colCount = Math.max(0, Number(modelData?.numberOfColumns || 0));
             if (geom && rowCount > 0 && colCount > 0) {
-              const rows = helpers.parseTableRows(un, modelData);
-              applyRichTextTableCells(un, modelData, rows);
-              const columnWidths = extractTableHeaderSizes(
+              const rawRows = helpers.parseTableRows(un, modelData);
+              applyDateAndRichTextTableCells(un, modelData, rawRows);
+              const colMeta = extractTableHeaderMeta(
                 un,
                 modelData?.baseDataStore?.columnHeaders,
                 colCount,
                 Number(modelData.defaultColumnWidth || 98),
                 geomW,
               );
-              const rowHeights = extractTableHeaderSizes(
+              const rowMeta = extractTableHeaderMeta(
                 un,
                 modelData?.baseDataStore?.rowHeaders,
                 rowCount,
                 Number(modelData.defaultRowHeight || 22),
                 geomH,
               );
-              const merges = extractTableMerges(un, modelData, rowCount, colCount);
+
+              const visibleRowIdx = [];
+              for (let r = 0; r < rowCount; r++) {
+                if (!rowMeta.hiddenIndices.has(r)) visibleRowIdx.push(r);
+              }
+              const visibleColIdx = [];
+              for (let c = 0; c < colCount; c++) {
+                if (!colMeta.hiddenIndices.has(c)) visibleColIdx.push(c);
+              }
+              const rows = visibleRowIdx.map((r) =>
+                visibleColIdx.map((c) => rawRows[r]?.[c] ?? "")
+              );
+
+              const hdrRows = Number(modelData.numberOfHeaderRows || 0);
+              const hdrCols = Number(modelData.numberOfHeaderColumns || 0);
+              const footerRows = Number(modelData.numberOfFooterRows || 0);
+              const bodyCs = resolveCellStyle(un, refId(modelData.bodyCellStyle));
+              const hdrRowCs = resolveCellStyle(un, refId(modelData.headerRowStyle));
+              const hdrColCs = resolveCellStyle(un, refId(modelData.headerColumnStyle));
+              const ftrRowCs = resolveCellStyle(un, refId(modelData.footerRowStyle));
+              const bodyTs = resolveCharParaStyle(un, refId(modelData.bodyTextStyle));
+              const hdrRowTs = resolveCharParaStyle(un, refId(modelData.headerRowTextStyle));
+              const hdrColTs = resolveCharParaStyle(un, refId(modelData.headerColumnTextStyle));
+              const ftrRowTs = resolveCharParaStyle(un, refId(modelData.footerRowTextStyle));
+
+              let hasAnyCustomStyle = false;
+              const cellStyles = visibleRowIdx.map((r) =>
+                visibleColIdx.map((c) => {
+                  const isFooter = footerRows > 0 && r >= rowCount - footerRows;
+                  const isHdrRow = r < hdrRows;
+                  const isHdrCol = c < hdrCols;
+                  const baseCs = isFooter
+                    ? ftrRowCs
+                    : isHdrRow
+                    ? hdrRowCs
+                    : isHdrCol
+                    ? hdrColCs
+                    : bodyCs;
+                  const baseTs = isFooter
+                    ? ftrRowTs
+                    : isHdrRow
+                    ? hdrRowTs
+                    : isHdrCol
+                    ? hdrColTs
+                    : bodyTs;
+                  const rowCs = resolveCellStyle(un, rowMeta.cellStyleIds[r]);
+                  const colCs = resolveCellStyle(un, colMeta.cellStyleIds[c]);
+                  const rowTs = resolveCharParaStyle(un, rowMeta.textStyleIds[r]);
+                  const colTs = resolveCharParaStyle(un, colMeta.textStyleIds[c]);
+                  const merged = {
+                    ...baseTs,
+                    ...rowTs,
+                    ...colTs,
+                    ...baseCs,
+                    ...rowCs,
+                    ...colCs,
+                  };
+                  if (Object.keys(merged).length === 0) return null;
+                  hasAnyCustomStyle = true;
+                  return {
+                    fillColor: merged.fillColor || null,
+                    borderColor: merged.borderColor || null,
+                    color: merged.color || null,
+                    fontSize: merged.fontSize || null,
+                    bold: typeof merged.bold === "boolean" ? merged.bold : undefined,
+                    align: merged.align || null,
+                    verticalAlign: merged.verticalAlign || null,
+                  };
+                })
+              );
+
+              const rawMerges = extractTableMerges(un, modelData, rowCount, colCount);
+              const rowMap = new Map(visibleRowIdx.map((origR, newR) => [origR, newR]));
+              const colMap = new Map(visibleColIdx.map((origC, newC) => [origC, newC]));
+              const merges = rawMerges
+                .map((m) => {
+                  const nr = rowMap.get(m.row);
+                  const nc = colMap.get(m.col);
+                  if (nr === undefined || nc === undefined) return null;
+                  let nrSpan = 0;
+                  for (let rr = m.row; rr < m.row + m.rowSpan; rr++) {
+                    if (rowMap.has(rr)) nrSpan++;
+                  }
+                  let ncSpan = 0;
+                  for (let cc = m.col; cc < m.col + m.colSpan; cc++) {
+                    if (colMap.has(cc)) ncSpan++;
+                  }
+                  return nrSpan > 0 && ncSpan > 0
+                    ? { row: nr, col: nc, rowSpan: nrSpan, colSpan: ncSpan }
+                    : null;
+                })
+                .filter(Boolean);
+
               items.push({
                 id: drawableId,
                 kind: "table",
                 zIndex: zState.value++,
                 x: pos.x,
                 y: pos.y,
-                width: geomW || columnWidths.reduce((s, w) => s + w, 0),
-                height: geomH || rowHeights.reduce((s, h) => s + h, 0),
+                width: geomW || colMeta.sizes.reduce((s, w) => s + w, 0),
+                height: geomH || rowMeta.sizes.reduce((s, h) => s + h, 0),
                 rows,
-                columnWidths,
-                rowHeights,
+                cellStyles: hasAnyCustomStyle ? cellStyles : undefined,
+                columnWidths: colMeta.sizes,
+                rowHeights: rowMeta.sizes,
                 merges,
-                headerRows: Number(modelData.numberOfHeaderRows || 0),
-                headerColumns: Number(modelData.numberOfHeaderColumns || 0),
+                headerRows: visibleRowIdx.filter((r) => r < hdrRows).length,
+                headerColumns: visibleColIdx.filter((c) => c < hdrCols).length,
                 alternatingRows: true,
                 fontSize: 28,
               });
@@ -1659,7 +1996,7 @@
           }
 
           if (richText) {
-            const { layoutStyle: _layoutStyle, ...richTextFields } = richText;
+            const { layoutStyle: layoutSt, ...richTextFields } = richText;
             items.push({
               id: `text-${drawableId}`,
               kind: "text",
@@ -1678,6 +2015,7 @@
               angle: pos.angleDeg,
               padding: effectivePadding,
               verticalAlign: effectiveVerticalAlign,
+              shrinkToFit: Boolean(layoutSt?.shrinkToFit),
               boxShapeStyle: isAutoSizedShapeText && hasVisibleShape ? shapeStyle : null,
               shapeFillColor: shapeStyle.fillColor || null,
               shapeFillGradient: shapeStyle.fillGradient || null,
@@ -1710,6 +2048,13 @@
           }
         }
 
+        const noteId = refId(slideData.note);
+        const noteData = noteId
+          ? (un.get(noteId)?.messages || []).find((m) => m?.info?.type === 15)?.data
+          : null;
+        const noteRich = extractRichText(un, refId(noteData?.containedStorage), {});
+        const notes = noteRich?.plainText ? [noteRich.plainText] : [];
+
         scenes.push({
           id: `slide-${slideIdx + 1}`,
           slideNumber: slideIdx + 1,
@@ -1717,6 +2062,7 @@
           height: sceneH,
           background,
           items,
+          notes,
         });
       }
 

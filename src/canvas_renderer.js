@@ -272,40 +272,92 @@
     });
   }
 
+  function sampleConnectionElementPoints(elements, originX, originY) {
+    const sampled = [];
+    let cur = { x: originX, y: originY };
+    for (const el of elements || []) {
+      const t = Number(el.type);
+      const pts = el.points || [];
+      if (t === 1 && pts[0]) {
+        cur = { x: originX + pts[0].x, y: originY + pts[0].y };
+        sampled.push(cur);
+      } else if (t === 2 && pts[0]) {
+        cur = { x: originX + pts[0].x, y: originY + pts[0].y };
+        sampled.push(cur);
+      } else if (t === 4 && pts.length >= 3) {
+        const p0 = cur;
+        const p1 = { x: originX + pts[0].x, y: originY + pts[0].y };
+        const p2 = { x: originX + pts[1].x, y: originY + pts[1].y };
+        const p3 = { x: originX + pts[2].x, y: originY + pts[2].y };
+        for (let i = 1; i <= 40; i++) {
+          const u = i / 40;
+          const omu = 1 - u;
+          sampled.push({
+            x: omu ** 3 * p0.x + 3 * omu ** 2 * u * p1.x + 3 * omu * u ** 2 * p2.x + u ** 3 * p3.x,
+            y: omu ** 3 * p0.y + 3 * omu ** 2 * u * p1.y + 3 * omu * u ** 2 * p2.y + u ** 3 * p3.y,
+          });
+        }
+        cur = p3;
+      }
+    }
+    return sampled;
+  }
+
   function drawConnectionItem(ctx, item) {
-    const pts = item.pathInfo?.elements?.flatMap((el) => el.points || []) || [];
+    const elements = item.pathInfo?.elements || [];
+    const pts = elements.flatMap((el) => el.points || []);
     if (pts.length < 2) return;
 
     const style = item.shapeStyle || {};
     const strokeWidth = Math.max(1.5, Number(style.strokeWidth) || 3);
     const strokeColor = style.strokeColor || "#000000";
-    const evalPt = evaluatePolylineOrQuad(pts, item.x, item.y, item.fromBounds, item.toBounds);
+    const hasCubicOrMulti = elements.some((el) => Number(el.type) === 4 || Number(el.type) === 3) ||
+      pts.length >= 4;
 
-    const steps = 240;
-    let startIdx = 0;
-    if (item.fromBounds) {
-      while (startIdx < steps) {
-        const pt = evalPt(startIdx / steps);
-        if (!isPointInsideBox(pt.x, pt.y, item.fromBounds, 1.5)) break;
-        startIdx++;
+    let sampled = [];
+    if (hasCubicOrMulti) {
+      const raw = sampleConnectionElementPoints(elements, item.x, item.y);
+      let s0 = 0;
+      if (item.fromBounds) {
+        while (
+          s0 < raw.length - 1 && isPointInsideBox(raw[s0].x, raw[s0].y, item.fromBounds, 1.5)
+        ) {
+          s0++;
+        }
       }
-    }
-    let endIdx = steps;
-    if (item.toBounds) {
-      while (endIdx > startIdx) {
-        const pt = evalPt(endIdx / steps);
-        if (!isPointInsideBox(pt.x, pt.y, item.toBounds, 1.5)) break;
-        endIdx--;
+      let s1 = raw.length - 1;
+      if (item.toBounds) {
+        while (s1 > s0 && isPointInsideBox(raw[s1].x, raw[s1].y, item.toBounds, 1.5)) {
+          s1--;
+        }
       }
-    }
-    if (endIdx <= startIdx) {
-      startIdx = 0;
-      endIdx = steps;
-    }
-
-    const sampled = [];
-    for (let i = startIdx; i <= endIdx; i++) {
-      sampled.push(evalPt(i / steps));
+      sampled = s1 > s0 ? raw.slice(s0, s1 + 1) : raw;
+    } else {
+      const evalPt = evaluatePolylineOrQuad(pts, item.x, item.y, item.fromBounds, item.toBounds);
+      const steps = 240;
+      let startIdx = 0;
+      if (item.fromBounds) {
+        while (startIdx < steps) {
+          const pt = evalPt(startIdx / steps);
+          if (!isPointInsideBox(pt.x, pt.y, item.fromBounds, 1.5)) break;
+          startIdx++;
+        }
+      }
+      let endIdx = steps;
+      if (item.toBounds) {
+        while (endIdx > startIdx) {
+          const pt = evalPt(endIdx / steps);
+          if (!isPointInsideBox(pt.x, pt.y, item.toBounds, 1.5)) break;
+          endIdx--;
+        }
+      }
+      if (endIdx <= startIdx) {
+        startIdx = 0;
+        endIdx = steps;
+      }
+      for (let i = startIdx; i <= endIdx; i++) {
+        sampled.push(evalPt(i / steps));
+      }
     }
     if (sampled.length < 2) return;
 
@@ -871,12 +923,13 @@
 
         const rawCell = rows[r]?.[c];
         const cellObj = typeof rawCell === "object" && rawCell !== null ? rawCell : null;
+        const customSt = table.cellStyles?.[r]?.[c] || null;
         const isHeader = r < (table.headerRows || 0) || c < (table.headerColumns || 0);
         const isZebra = !isHeader && r % 2 === 1;
-        ctx.fillStyle = cellObj?.fillColor ||
+        ctx.fillStyle = cellObj?.fillColor || customSt?.fillColor ||
           (isHeader ? "#e2e8f0" : isZebra ? "#e5e7eb" : "#ffffff");
         ctx.fillRect(curX, curY, drawW, drawH);
-        ctx.strokeStyle = table.borderColor || "#334155";
+        ctx.strokeStyle = customSt?.borderColor || table.borderColor || "#334155";
         ctx.lineWidth = 1.5;
         ctx.strokeRect(curX, curY, drawW, drawH);
 
@@ -884,15 +937,19 @@
           .replace(/\uFFFC/g, "")
           .trim();
         if (cellText) {
-          const cellFs = Number(cellObj?.fontSize) || fontSize;
-          const cellFont = `${
-            isHeader || cellObj?.bold ? "600 " : ""
-          }${cellFs}px ${SANS_FONT_STACK}`;
+          const cellFs = Number(cellObj?.fontSize || customSt?.fontSize) || fontSize;
+          const isBoldCell = cellObj?.bold ?? customSt?.bold ?? isHeader;
+          const cellFont = `${isBoldCell ? "600 " : ""}${cellFs}px ${SANS_FONT_STACK}`;
           const metrics = measureFontMetrics(ctx, cellFont, cellFs);
-          const baselineY = curY + (drawH + metrics.ascent - metrics.descent) / 2;
-          ctx.fillStyle = cellObj?.color || "#0f172a";
+          const vAlign = cellObj?.verticalAlign || customSt?.verticalAlign || "middle";
+          const baselineY = vAlign === "top"
+            ? curY + 6 + metrics.ascent
+            : vAlign === "bottom"
+            ? curY + drawH - 6 - metrics.descent
+            : curY + (drawH + metrics.ascent - metrics.descent) / 2;
+          ctx.fillStyle = cellObj?.color || customSt?.color || "#0f172a";
           ctx.font = cellFont;
-          const cellAlign = cellObj?.align || "center";
+          const cellAlign = cellObj?.align || customSt?.align || "center";
           ctx.textAlign = cellAlign;
           ctx.textBaseline = "alphabetic";
           const maxCellW = Math.max(8, drawW - 16);
@@ -977,6 +1034,8 @@
         {
           ...baseRuns[0],
           text: para.listMarker,
+          color: para.listMarkerColor || baseRuns[0].color,
+          fontName: para.listMarkerFontName || baseRuns[0].fontName,
           underline: false,
           strikethru: false,
           backgroundColor: null,
@@ -1274,51 +1333,71 @@
       }
     }
 
-    const wrappedLines = [];
-    let yOffset = 0;
-    let prevParaSpaceAfter = 0;
-    let firstParaSeen = false;
-
-    for (const para of paragraphs) {
-      const scaledPara = headerScale < 1
-        ? {
-          ...para,
-          fontSize: Math.max(
-            12,
-            Math.round((Number(para.fontSize) || blockFallbackFs) * headerScale),
-          ),
-          runs: (para.runs || []).map((r) => ({
-            ...r,
-            fontSize: Math.max(12, Math.round((Number(r.fontSize) || 24) * headerScale)),
-          })),
+    const layoutParagraphs = (scaleFactor) => {
+      const out = [];
+      let yOff = 0;
+      let prevAfter = 0;
+      let firstSeen = false;
+      for (const para of paragraphs) {
+        const scaledPara = scaleFactor < 1
+          ? {
+            ...para,
+            fontSize: Math.max(
+              10,
+              Math.round((Number(para.fontSize) || blockFallbackFs) * scaleFactor),
+            ),
+            runs: (para.runs || []).map((r) => ({
+              ...r,
+              fontSize: Math.max(10, Math.round((Number(r.fontSize) || 24) * scaleFactor)),
+            })),
+          }
+          : para;
+        if (firstSeen) {
+          yOff += Math.max(prevAfter, Math.max(0, Number(para.spaceBefore) || 0));
         }
-        : para;
-      if (firstParaSeen) {
-        const paraGap = Math.max(prevParaSpaceAfter, Math.max(0, Number(para.spaceBefore) || 0));
-        yOffset += paraGap;
-      }
-      firstParaSeen = true;
-      prevParaSpaceAfter = Math.max(0, Number(para.spaceAfter) || 0);
+        firstSeen = true;
+        prevAfter = Math.max(0, Number(para.spaceAfter) || 0);
 
-      const lines = wrapStyledParagraph(ctx, scaledPara, wrapWidth, blockFallbackFs);
-      const firstIndent = Math.max(0, Number(para.firstLineIndent) || 0);
-      const leftIndent = Math.max(0, Number(para.leftIndent) || 0);
-      const rightIndent = Math.max(0, Number(para.rightIndent) || 0);
-      for (const line of lines) {
-        const metrics = resolveLineSpacingMetrics(ctx, scaledPara, line, blockFallbackFs);
-        wrappedLines.push({
-          ...line,
-          ...metrics,
-          yOffset,
-          align: para.align || align,
-          indentLeft: line.lineIndexInPara === 0 ? firstIndent : leftIndent,
-          indentRight: rightIndent,
-        });
-        yOffset += metrics.lineHeightPx;
+        const lines = wrapStyledParagraph(ctx, scaledPara, wrapWidth, blockFallbackFs);
+        const firstIndent = Math.max(0, Number(para.firstLineIndent) || 0);
+        const leftIndent = Math.max(0, Number(para.leftIndent) || 0);
+        const rightIndent = Math.max(0, Number(para.rightIndent) || 0);
+        for (const line of lines) {
+          const metrics = resolveLineSpacingMetrics(ctx, scaledPara, line, blockFallbackFs);
+          out.push({
+            ...line,
+            ...metrics,
+            yOffset: yOff,
+            align: para.align || align,
+            paraFillColor: para.paraFillColor || null,
+            indentLeft: line.lineIndexInPara === 0 ? firstIndent : leftIndent,
+            indentRight: rightIndent,
+          });
+          yOff += metrics.lineHeightPx;
+        }
+      }
+      return out;
+    };
+
+    let wrappedLines = layoutParagraphs(headerScale);
+    if (wrappedLines.length === 0) return;
+
+    if (block.shrinkToFit && hasExplicitHeight) {
+      const contentH = Math.max(0, rawH - pad.top - pad.bottom);
+      const calcInkH = (ls) => {
+        const f = ls[0];
+        const l = ls[ls.length - 1];
+        return Math.max(
+          0,
+          l.yOffset + l.extraAboveBaseline + l.lineAscent + l.lineDescent - f.extraAboveBaseline,
+        );
+      };
+      let s = headerScale;
+      while (s > 0.4 && calcInkH(wrappedLines) > contentH) {
+        s = Math.max(0.4, s - 0.1);
+        wrappedLines = layoutParagraphs(s);
       }
     }
-
-    if (wrappedLines.length === 0) return;
 
     const firstLine = wrappedLines[0];
     const lastLine = wrappedLines[wrappedLines.length - 1];
@@ -1406,6 +1485,10 @@
       const pdfRuns = [];
       const { lineAscent, lineDescent, extraAboveBaseline } = line;
       const baselineY = curY + lineAscent + extraAboveBaseline;
+      if (line.paraFillColor) {
+        ctx.fillStyle = line.paraFillColor;
+        ctx.fillRect(contentLeft, curY, contentW, line.lineHeightPx);
+      }
 
       for (const run of line.runs) {
         if (!run.text) continue;
@@ -1434,7 +1517,16 @@
           ? baselineY + baseFs * 0.2
           : baselineY;
         ctx.fillStyle = fillColor;
+        if (run.textShadow) applyCanvasShadow(ctx, run.textShadow);
         ctx.fillText(run.text, curX, runBaselineY);
+        if (run.textShadow) clearCanvasShadow(ctx);
+        if (
+          run.textStroke?.color && run.textStroke?.width > 0 && typeof ctx.strokeText === "function"
+        ) {
+          ctx.strokeStyle = run.textStroke.color;
+          ctx.lineWidth = run.textStroke.width;
+          ctx.strokeText(run.text, curX, runBaselineY);
+        }
 
         if (textLines && run.text.length > 0) {
           pdfRuns.push({
@@ -1686,7 +1778,14 @@
       if (Number.isFinite(obj.opacity) && obj.opacity < 1) {
         ctx.globalAlpha = obj.opacity;
       }
-      if (obj.maskRect) {
+      if (obj.maskPath) {
+        const mx = x + (obj.maskRect?.x || 0);
+        const my = y + (obj.maskRect?.y || 0);
+        const mw = obj.maskRect?.width || w;
+        const mh = obj.maskRect?.height || h;
+        traceShapePath(ctx, obj.maskPath, mx, my, mw, mh);
+        ctx.clip();
+      } else if (obj.maskRect) {
         ctx.beginPath();
         ctx.rect(
           x + obj.maskRect.x,
@@ -1765,9 +1864,63 @@
       const chart = obj.chart;
       if (!chart?.series?.length || !chart.categories?.length) return;
       ctx.save();
-      const values = chart.series.flatMap((s) => s.values).filter(Number.isFinite);
-      const maxVal = Math.max(25, Math.ceil(Math.max(...values, 0) / 25) * 25);
       const colors = ["#0b9fe8", "#58d52f", "#f5a623", "#9b59b6", "#ef4444", "#14b8a6"];
+
+      if (chart.type === "pie" || chart.type === "donut") {
+        const vals = (chart.series[0]?.values || []).map((v) => Math.max(0, Number(v) || 0));
+        const total = vals.reduce((s, v) => s + v, 0);
+        if (total > 0) {
+          const cx = obj.x + obj.width / 2;
+          const cy = obj.y + obj.height / 2;
+          const r = Math.max(10, Math.min(obj.width, obj.height) * 0.44);
+          let startAngle = -Math.PI / 2;
+          vals.forEach((v, idx) => {
+            const sweep = (v / total) * Math.PI * 2;
+            const endAngle = startAngle + sweep;
+            ctx.beginPath();
+            ctx.moveTo(cx, cy);
+            if (typeof ctx.arc === "function") {
+              ctx.arc(cx, cy, r, startAngle, endAngle);
+            } else {
+              for (let step = 0; step <= 16; step++) {
+                const a = startAngle + (sweep * step) / 16;
+                ctx.lineTo(cx + r * Math.cos(a), cy + r * Math.sin(a));
+              }
+            }
+            ctx.closePath();
+            ctx.fillStyle = colors[idx % colors.length];
+            ctx.fill();
+            startAngle = endAngle;
+          });
+          if (chart.type === "donut") {
+            const innerR = r * 0.52;
+            ctx.beginPath();
+            if (typeof ctx.arc === "function") {
+              ctx.arc(cx, cy, innerR, 0, Math.PI * 2);
+            } else {
+              for (let step = 0; step <= 24; step++) {
+                const a = (Math.PI * 2 * step) / 24;
+                if (step === 0) ctx.moveTo(cx + innerR, cy);
+                else ctx.lineTo(cx + innerR * Math.cos(a), cy + innerR * Math.sin(a));
+              }
+            }
+            ctx.closePath();
+            ctx.fillStyle = "#ffffff";
+            ctx.fill();
+          }
+        }
+        ctx.restore();
+        return;
+      }
+
+      const values = chart.series.flatMap((s) => s.values).filter(Number.isFinite);
+      const stackedTotals = chart.type === "stackedBar"
+        ? chart.categories.map((_c, cIdx) =>
+          chart.series.reduce((sum, s) => sum + Math.max(0, Number(s.values[cIdx] || 0)), 0)
+        )
+        : [];
+      const rawMax = Math.max(...values, ...stackedTotals, 0);
+      const maxVal = Math.max(25, Math.ceil(rawMax / 25) * 25);
 
       ctx.strokeStyle = "#334155";
       ctx.lineWidth = 1.5;
@@ -1793,6 +1946,49 @@
               bh,
             );
           });
+        });
+      } else if (chart.type === "stackedBar") {
+        chart.categories.forEach((_c, cIdx) => {
+          let curBottom = obj.y + obj.height;
+          const bx = obj.x + cIdx * groupW + (groupW - usableW) / 2;
+          chart.series.forEach((series, sIdx) => {
+            const val = Math.max(0, Number(series.values[cIdx] || 0));
+            const bh = Math.max(0, Math.min(obj.height, (val / maxVal) * obj.height));
+            ctx.fillStyle = colors[sIdx % colors.length];
+            ctx.fillRect(bx, curBottom - bh, Math.max(4, usableW), bh);
+            curBottom -= bh;
+          });
+        });
+      } else if (chart.type === "area") {
+        chart.series.forEach((series, sIdx) => {
+          const baseCol = colors[sIdx % colors.length];
+          ctx.fillStyle = baseCol;
+          ctx.globalAlpha = 0.35;
+          ctx.beginPath();
+          const firstX = obj.x + groupW / 2;
+          const lastX = obj.x + (series.values.length - 1) * groupW + groupW / 2;
+          ctx.moveTo(firstX, obj.y + obj.height);
+          series.values.forEach((val, idx) => {
+            const px = obj.x + idx * groupW + groupW / 2;
+            const py = obj.y + obj.height -
+              Math.max(0, Math.min(obj.height, (Number(val || 0) / maxVal) * obj.height));
+            ctx.lineTo(px, py);
+          });
+          ctx.lineTo(lastX, obj.y + obj.height);
+          ctx.closePath();
+          ctx.fill();
+          ctx.globalAlpha = 1;
+          ctx.strokeStyle = baseCol;
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          series.values.forEach((val, idx) => {
+            const px = obj.x + idx * groupW + groupW / 2;
+            const py = obj.y + obj.height -
+              Math.max(0, Math.min(obj.height, (Number(val || 0) / maxVal) * obj.height));
+            if (idx === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          });
+          ctx.stroke();
         });
       } else {
         chart.series.forEach((series, sIdx) => {
