@@ -58,6 +58,40 @@
     }
 
     /**
+     * .pptx バイト列を Canvas 描画しマルチページ PDF を返す (.key と同じ描画器・PDF 生成を共用)
+     * @param {Uint8Array} pptxBytes
+     * @param {{ maxRenderWidth?: number, jpegQuality?: number }} [options]
+     * @returns {Promise<{ ok: boolean, pdfBytes?: Uint8Array, pageCount?: number, source?: string, reason?: string }>}
+     */
+    static async renderPptxToPdf(pptxBytes, options = {}) {
+      if (!(pptxBytes instanceof Uint8Array) || pptxBytes.length === 0) {
+        return { ok: false, reason: "empty_input" };
+      }
+      const Extractor = root.PptxExtractor;
+      const Renderer = root.CanvasRenderer;
+      if (!Extractor || !Renderer) {
+        return { ok: false, reason: "key2pdf_modules_unavailable" };
+      }
+
+      let doc;
+      try {
+        doc = await Extractor.extractDocument(pptxBytes);
+      } catch (err) {
+        return {
+          ok: false,
+          reason: `pptx_parse_failed:${err instanceof Error ? err.message : String(err)}`,
+        };
+      }
+
+      const rendered = await Renderer.renderDocumentToPdf(doc, {
+        maxRenderWidth: options.maxRenderWidth,
+        jpegQuality: options.jpegQuality,
+      });
+      if (!rendered.ok) return rendered;
+      return { ...rendered, source: "key2pdf-pptx-renderer" };
+    }
+
+    /**
      * .key 内の同梱 QuickLook/Preview.pdf を抽出する（存在しない場合は ok: false）
      * @param {Uint8Array} keyBytes
      * @returns {Promise<{ ok: boolean, pdfBytes?: Uint8Array, source?: string, reason?: string }>}

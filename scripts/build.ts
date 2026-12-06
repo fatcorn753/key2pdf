@@ -22,6 +22,7 @@ const moduleFiles = [
   `${ROOT}src/zip_reader.js`,
   `${ROOT}src/pdf_builder.js`,
   `${ROOT}src/rich_keynote_extractor.js`,
+  `${ROOT}src/pptx_extractor.js`,
   `${ROOT}src/canvas_renderer.js`,
   `${ROOT}src/index.js`,
 ];

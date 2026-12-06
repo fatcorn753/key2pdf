@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import "../src/zip_reader.js";
 import "../src/pdf_builder.js";
 import "../src/rich_keynote_extractor.js";
+import "../src/pptx_extractor.js";
 import "../src/canvas_renderer.js";
 import "../src/index.js";
 
-const { Key2Pdf, RichKeynoteExtractor, CanvasRenderer } = globalThis.Key2Pdf;
+const { Key2Pdf, RichKeynoteExtractor, CanvasRenderer, PptxExtractor } = globalThis.Key2Pdf;
 
 function createSpyCanvasClass() {
   const ops = [];
@@ -1941,4 +1942,130 @@ Deno.test("RichKeynoteExtractor & CanvasRenderer: 末尾改行の空段落を残
     globalThis.ManabaExtIworkParser = originalParser;
     globalThis.OffscreenCanvas = originalOffscreen;
   }
+});
+
+// ---- pptx ----
+
+function withFakeZip(files, fn) {
+  const enc = new TextEncoder();
+  const original = globalThis.Key2Pdf.ZipReader;
+  globalThis.Key2Pdf.ZipReader = class {
+    constructor() {}
+    readEntry(name) {
+      const v = files[name.replace(/^\/+/, "")];
+      return Promise.resolve(v === undefined ? null : typeof v === "string" ? enc.encode(v) : v);
+    }
+    listEntries() {
+      return Object.keys(files).map((name) => ({ name }));
+    }
+  };
+  return Promise.resolve(fn()).finally(() => {
+    globalThis.Key2Pdf.ZipReader = original;
+  });
+}
+
+const NS =
+  'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"';
+const rel = (id, type, target) =>
+  `<Relationship Id="${id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${type}" Target="${target}"/>`;
+
+function minimalPptx(slideBody) {
+  return {
+    "ppt/presentation.xml":
+      `<p:presentation ${NS}><p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>`,
+    "ppt/_rels/presentation.xml.rels": `<Relationships>${
+      rel("rId2", "slide", "slides/slide1.xml")
+    }</Relationships>`,
+    "ppt/slides/slide1.xml":
+      `<p:sld ${NS}><p:cSld><p:spTree><p:nvGrpSpPr/><p:grpSpPr/>${slideBody}</p:spTree></p:cSld></p:sld>`,
+    "ppt/slides/_rels/slide1.xml.rels": `<Relationships>${
+      rel("rId1", "slideLayout", "../slideLayouts/slideLayout1.xml")
+    }</Relationships>`,
+    "ppt/slideLayouts/slideLayout1.xml":
+      `<p:sldLayout ${NS}><p:cSld><p:spTree><p:nvGrpSpPr/><p:grpSpPr/></p:spTree></p:cSld></p:sldLayout>`,
+    "ppt/slideLayouts/_rels/slideLayout1.xml.rels": `<Relationships>${
+      rel("rId1", "slideMaster", "../slideMasters/slideMaster1.xml")
+    }</Relationships>`,
+    "ppt/slideMasters/slideMaster1.xml":
+      `<p:sldMaster ${NS}><p:cSld><p:spTree><p:nvGrpSpPr/><p:grpSpPr/></p:spTree></p:cSld><p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1"/><p:txStyles><p:bodyStyle><a:lvl1pPr><a:defRPr sz="2000"/></a:lvl1pPr></p:bodyStyle></p:txStyles></p:sldMaster>`,
+    "ppt/slideMasters/_rels/slideMaster1.xml.rels": `<Relationships>${
+      rel("rId1", "theme", "../theme/theme1.xml")
+    }</Relationships>`,
+    "ppt/theme/theme1.xml":
+      `<a:theme ${NS}><a:themeElements><a:clrScheme name="t"><a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1><a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1><a:dk2><a:srgbClr val="44546A"/></a:dk2><a:lt2><a:srgbClr val="E7E6E6"/></a:lt2><a:accent1><a:srgbClr val="4472C4"/></a:accent1></a:clrScheme><a:fontScheme name="f"><a:majorFont><a:latin typeface="Calibri Light"/><a:ea typeface=""/></a:majorFont><a:minorFont><a:latin typeface="Calibri"/><a:ea typeface="Yu Gothic"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>`,
+  };
+}
+
+Deno.test("PptxExtractor.parseXml: 名前空間接頭辞・実体参照・自己終了タグを扱う", () => {
+  const n = PptxExtractor.parseXml(
+    '<?xml version="1.0"?><a:r xmlns:a="x"><a:t>A&amp;B&#x3042;</a:t><a:br/><a:x r:id="rId1"/></a:r>',
+  );
+  assert.equal(n.name, "r");
+  assert.equal(n.children[0].name, "t");
+  assert.equal(n.children[0].text, "A&Bあ");
+  assert.equal(n.children[1].name, "br");
+  assert.equal(n.children[2].attrs["r:id"], "rId1");
+});
+
+Deno.test("PptxExtractor: 図形の塗り・座標・テーマ色・段落を scene へ変換する", async () => {
+  const body = `
+    <p:sp><p:nvSpPr><p:cNvPr id="2" name="box"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+      <p:spPr><a:xfrm><a:off x="635000" y="1270000"/><a:ext cx="6350000" cy="1905000"/></a:xfrm>
+        <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+        <a:solidFill><a:schemeClr val="accent1"><a:lumMod val="50000"/></a:schemeClr></a:solidFill></p:spPr>
+      <p:txBody><a:bodyPr anchor="ctr"/><a:lstStyle/>
+        <a:p><a:pPr algn="ctr"/><a:r><a:rPr sz="3200" b="1"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:rPr><a:t>こんにちは</a:t></a:r></a:p>
+        <a:p><a:r><a:rPr lang="en-US"/><a:t>second</a:t></a:r></a:p></p:txBody></p:sp>`;
+  const doc = await withFakeZip(
+    minimalPptx(body),
+    () => PptxExtractor.extractDocument(new Uint8Array([1])),
+  );
+  assert.equal(doc.scenes.length, 1);
+  const scene = doc.scenes[0];
+  assert.equal(scene.width, 1920);
+  assert.equal(scene.height, 1080);
+  const shape = scene.items.find((i) => i.kind === "shape");
+  const text = scene.items.find((i) => i.kind === "text");
+  // 635000 EMU = 50pt = 100 scene 単位
+  assert.equal(shape.x, 100);
+  assert.equal(shape.y, 200);
+  assert.equal(shape.width, 1000);
+  assert.equal(shape.height, 300);
+  // accent1 (4472C4) の輝度 50%: 元より暗くなる
+  assert.match(shape.shapeStyle.fillColor, /^#[0-9a-f]{6}$/);
+  assert.notEqual(shape.shapeStyle.fillColor, "#4472c4");
+  assert.equal(text.verticalAlign, "middle");
+  assert.equal(text.paragraphs.length, 2);
+  assert.equal(text.paragraphs[0].align, "center");
+  assert.equal(text.paragraphs[0].runs[0].fontSize, 64); // 32pt = 64 単位
+  assert.equal(text.paragraphs[0].runs[0].color, "#ff0000");
+  assert.equal(text.paragraphs[0].runs[0].bold, true);
+  assert.equal(text.paragraphs[0].runs[0].fontName, "Yu Gothic"); // 日本語は ea フォント
+  assert.equal(text.paragraphs[1].runs[0].fontName, "Calibri"); // 欧文はテーマの minor latin
+});
+
+Deno.test("PptxExtractor: プレースホルダはレイアウト座標・マスター文字サイズを継承する", async () => {
+  const files = minimalPptx(`
+    <p:sp><p:nvSpPr><p:cNvPr id="2" name="本文"/><p:cNvSpPr/><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr>
+      <p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>継承テスト</a:t></a:r></a:p></p:txBody></p:sp>`);
+  files["ppt/slideLayouts/slideLayout1.xml"] =
+    `<p:sldLayout ${NS}><p:cSld><p:spTree><p:nvGrpSpPr/><p:grpSpPr/>
+      <p:sp><p:nvSpPr><p:cNvPr id="3" name="b"/><p:cNvSpPr/><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr>
+      <p:spPr><a:xfrm><a:off x="1270000" y="1270000"/><a:ext cx="3175000" cy="3175000"/></a:xfrm></p:spPr></p:sp>
+    </p:spTree></p:cSld></p:sldLayout>`;
+  const doc = await withFakeZip(files, () => PptxExtractor.extractDocument(new Uint8Array([1])));
+  const text = doc.scenes[0].items.find((i) => i.kind === "text");
+  assert.equal(text.x, 200); // レイアウトの 100pt
+  assert.equal(text.width, 500);
+  assert.equal(text.paragraphs[0].runs[0].fontSize, 40); // マスター bodyStyle の 20pt
+});
+
+Deno.test("Key2Pdf.renderPptxToPdf: 空入力・壊れた入力は ok:false を返す", async () => {
+  assert.deepEqual(await Key2Pdf.renderPptxToPdf(new Uint8Array(0)), {
+    ok: false,
+    reason: "empty_input",
+  });
+  const r = await Key2Pdf.renderPptxToPdf(new Uint8Array([1, 2, 3]));
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /^pptx_parse_failed:/);
 });
