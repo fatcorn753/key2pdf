@@ -2069,3 +2069,33 @@ Deno.test("Key2Pdf.renderPptxToPdf: 空入力・壊れた入力は ok:false を�
   assert.equal(r.ok, false);
   assert.match(r.reason, /^pptx_parse_failed:/);
 });
+
+Deno.test("Key2Pdf.extractPptxMedia: 動画を重複なしで取り出し、音声は指定時のみ含める", async () => {
+  const files = minimalPptx("");
+  const videoBytes = new Uint8Array([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70]);
+  files["ppt/media/media1.mp4"] = videoBytes;
+  files["ppt/media/media2.m4a"] = new Uint8Array([9, 9]);
+  files["ppt/media/image1.png"] = new Uint8Array([1]);
+  files["ppt/slides/_rels/slide1.xml.rels"] = `<Relationships>
+    ${rel("rId1", "slideLayout", "../slideLayouts/slideLayout1.xml")}
+    ${rel("rId2", "video", "../media/media1.mp4")}
+    ${rel("rId3", "media", "../media/media1.mp4")}
+    ${rel("rId4", "audio", "../media/media2.m4a")}
+    ${rel("rId5", "image", "../media/image1.png")}</Relationships>`;
+  const only = await withFakeZip(files, () => Key2Pdf.extractPptxMedia(new Uint8Array([1])));
+  assert.equal(only.ok, true);
+  assert.equal(only.media.length, 1);
+  assert.equal(only.media[0].slide, 1);
+  assert.equal(only.media[0].ext, "mp4");
+  assert.equal(only.media[0].kind, "video");
+  assert.deepEqual(only.media[0].bytes, videoBytes);
+
+  const withAudio = await withFakeZip(
+    files,
+    () => Key2Pdf.extractPptxMedia(new Uint8Array([1]), { includeAudio: true }),
+  );
+  assert.deepEqual(withAudio.media.map((m) => m.ext), ["mp4", "m4a"]);
+
+  const bad = await Key2Pdf.extractPptxMedia(new Uint8Array([1, 2, 3]));
+  assert.equal(bad.ok, false);
+});

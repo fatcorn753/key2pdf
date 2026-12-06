@@ -1101,6 +1101,23 @@
 
   // ---------------------------------------------------------------- 公開 API
 
+  const VIDEO_EXTS = new Set(["mp4", "m4v", "mov", "wmv", "avi", "mpg", "mpeg", "webm", "mkv"]);
+  const AUDIO_EXTS = new Set(["m4a", "mp3", "wav", "wma", "aac", "ogg", "flac"]);
+
+  async function openPresentation(inputBytes) {
+    const ZipReaderClass = root.ZipReader || globalThis.ManabaExt?.ZipReader;
+    if (!ZipReaderClass) throw new Error("zip_reader_unavailable");
+    const pkg = new Package(new ZipReaderClass(inputBytes));
+    const presPath = "ppt/presentation.xml";
+    const pres = await pkg.xml(presPath);
+    if (!pres) throw new Error("not_a_pptx");
+    const presRels = await pkg.rels(presPath);
+    const slidePaths = kids(kid(pres, "sldIdLst"), "sldId")
+      .map((s) => presRels.get(at(s, "r:id"))?.target)
+      .filter(Boolean);
+    return { pkg, pres, presPath, slidePaths };
+  }
+
   class PptxExtractor {
     /**
      * .pptx バイト列から scene 群を抽出する
@@ -1108,22 +1125,10 @@
      * @returns {Promise<{ scenes: Array<object> }>}
      */
     static async extractDocument(inputBytes) {
-      const ZipReaderClass = root.ZipReader || globalThis.ManabaExt?.ZipReader;
-      if (!ZipReaderClass) throw new Error("zip_reader_unavailable");
-      const zip = new ZipReaderClass(inputBytes);
-      const pkg = new Package(zip);
-
-      const presPath = "ppt/presentation.xml";
-      const pres = await pkg.xml(presPath);
-      if (!pres) throw new Error("not_a_pptx");
+      const { pkg, pres, slidePaths } = await openPresentation(inputBytes);
       const sldSz = kid(pres, "sldSz");
       const width = emu(at(sldSz, "cx")) || 1920;
       const height = emu(at(sldSz, "cy")) || 1080;
-      const presRels = await pkg.rels(presPath);
-
-      const slidePaths = kids(kid(pres, "sldIdLst"), "sldId")
-        .map((s) => presRels.get(at(s, "r:id"))?.target)
-        .filter(Boolean);
 
       const scenes = [];
       const masterCache = new Map();
@@ -1151,6 +1156,37 @@
       return { scenes };
     }
   }
+
+  /**
+   * スライドに埋め込まれた動画 (指定時は音声も) をそのまま取り出す。変換はしない
+   * @param {Uint8Array} inputBytes
+   * @param {{ includeAudio?: boolean }} [options]
+   * @returns {Promise<Array<{ slide: number, name: string, ext: string, kind: "video"|"audio", bytes: Uint8Array }>>}
+   */
+  PptxExtractor.extractMedia = async function extractMedia(inputBytes, options = {}) {
+    const { pkg, slidePaths } = await openPresentation(inputBytes);
+    const out = [];
+    const seen = new Set();
+    for (let i = 0; i < slidePaths.length; i++) {
+      for (const rel of (await pkg.rels(slidePaths[i])).values()) {
+        if (!["video", "audio", "media"].includes(rel.type) || seen.has(rel.target)) continue;
+        const ext = (rel.target.split(".").pop() || "").toLowerCase();
+        const kind = VIDEO_EXTS.has(ext) ? "video" : AUDIO_EXTS.has(ext) ? "audio" : null;
+        if (!kind || (kind === "audio" && !options.includeAudio)) continue;
+        const bytes = await pkg.zip.readEntry(rel.target);
+        if (!bytes?.length) continue;
+        seen.add(rel.target);
+        out.push({
+          slide: i + 1,
+          name: rel.target.split("/").pop(),
+          ext,
+          kind,
+          bytes,
+        });
+      }
+    }
+    return out;
+  };
 
   PptxExtractor.parseXml = parseXml;
   root.PptxExtractor = PptxExtractor;

@@ -92,6 +92,28 @@
     }
 
     /**
+     * .pptx に埋め込まれた動画 (includeAudio 指定時は音声も) を無変換で取り出す
+     * @param {Uint8Array} pptxBytes
+     * @param {{ includeAudio?: boolean }} [options]
+     * @returns {Promise<{ ok: boolean, media?: Array<{ slide: number, name: string, ext: string, kind: string, bytes: Uint8Array }>, reason?: string }>}
+     */
+    static async extractPptxMedia(pptxBytes, options = {}) {
+      if (!(pptxBytes instanceof Uint8Array) || pptxBytes.length === 0) {
+        return { ok: false, reason: "empty_input" };
+      }
+      const Extractor = root.PptxExtractor;
+      if (!Extractor) return { ok: false, reason: "key2pdf_modules_unavailable" };
+      try {
+        return { ok: true, media: await Extractor.extractMedia(pptxBytes, options) };
+      } catch (err) {
+        return {
+          ok: false,
+          reason: `pptx_parse_failed:${err instanceof Error ? err.message : String(err)}`,
+        };
+      }
+    }
+
+    /**
      * .key 内の同梱 QuickLook/Preview.pdf を抽出する（存在しない場合は ok: false）
      * @param {Uint8Array} keyBytes
      * @returns {Promise<{ ok: boolean, pdfBytes?: Uint8Array, source?: string, reason?: string }>}
